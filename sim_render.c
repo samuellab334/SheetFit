@@ -3,7 +3,7 @@
 #include <stdlib.h>
 
 typedef struct {double x,y,z;} Vertex;
-typedef struct {SimImage *image;SimProjection view;} Scene;
+typedef struct {SimImage *image;SimProjection view;int wood;} Scene;
 #define COLOR(r,g,b) ((uint32_t)((r)<<16|(g)<<8|(b)))
 #define V(x,y,z) ((Vertex){x,y,z})
 
@@ -24,6 +24,24 @@ static uint32_t shaded(uint32_t rgb,Vertex n){
     if(length<1e-12)return rgb;
     double lit=.66+.34*max(0,(-.29*n.x-.39*n.y+.875*n.z)/length);
     unsigned r=(unsigned)((rgb>>16)*lit),g=(unsigned)(((rgb>>8)&255)*lit),b=(unsigned)((rgb&255)*lit);
+    return COLOR(r,g,b);
+}
+/* Grain runs along the sheet and stays attached as the camera moves. */
+static double grain_wave(double phase){
+    /* Smooth periodic approximation used for the high-frequency material shader. */
+    double t=phase*(1/6.283185307179586);
+    t-=floor(t+.5);
+    double wave=t*(8-16*fabs(t));
+    return .775*wave+.225*wave*fabs(wave);
+}
+static uint32_t wood_color(uint32_t rgb,double x,double y,double footprint){
+    double ribbon=y*.49+3.7*grain_wave(x*.017)+1.2*grain_wave(x*.069+y*.13);
+    double grain=.56*grain_wave(ribbon)+.29*grain_wave(ribbon*2.8+.8)+.15*grain_wave(ribbon*6.4);
+    double strength=1/(1+footprint*.85);
+    int value=(int)(grain*18*strength+4*grain_wave(y*.082+x*.009));
+    unsigned r=(unsigned)min(255,max(0,(int)(rgb>>16)+value));
+    unsigned g=(unsigned)min(255,max(0,(int)((rgb>>8)&255)+value));
+    unsigned b=(unsigned)min(255,max(0,(int)(rgb&255)+value));
     return COLOR(r,g,b);
 }
 static void draw_triangle(Scene *s,Vertex a,Vertex b,Vertex c,uint32_t rgb){
@@ -52,8 +70,19 @@ static void draw_triangle(Scene *s,Vertex a,Vertex b,Vertex c,uint32_t rgb){
                 float *depth=im->depth+(size_t)y*im->width;
                 uint32_t *pixels=im->pixels+(size_t)y*im->width;
                 double z=a.z+(x0+.5-a.x)*dzdx+(y+.5-a.y)*dzdy;
+                double footprint=1/s->view.scale;
+                double screen_y=(s->view.y-y-.5)*footprint;
                 for(int x=x0;x<=x1;x++){
-                    if(z>=depth[x]){depth[x]=(float)z;pixels[x]=rgb;}
+                    if(z>=depth[x]){
+                        depth[x]=(float)z;
+                        if(s->wood){
+                            double horizontal=(x+.5-s->view.x)*footprint;
+                            double across=s->view.tilt*screen_y-s->view.lift*z;
+                            double wx=s->view.c*horizontal+s->view.s*across;
+                            double wy=-s->view.s*horizontal+s->view.c*across;
+                            pixels[x]=wood_color(rgb,wx,wy,footprint);
+                        }else pixels[x]=rgb;
+                    }
                     z+=dzdx;
                 }
             }
@@ -120,14 +149,14 @@ static void worktable(Scene *scene,const CamSim *s,double pixel){
 }
 static uint32_t surface_color(double depth,double stock){
     unsigned dark=(unsigned)min(78,max(0,-depth*78/stock));
-    return COLOR(229-dark,214-dark,182-dark);
+    return COLOR(216-dark,187-dark,147-dark);
 }
 static double z_at(const CamSim *s,int x,int y){
     return -s->stock*s->surface[(size_t)y*s->cols+x]/255.0;
 }
 static void stock(Scene *scene,const CamSim *s){
-    const uint32_t top=COLOR(229,214,182);
-    sides(scene,(Rect){0,0,s->width,s->height},-s->stock,0,COLOR(165,139,103));
+    const uint32_t top=COLOR(216,187,147);
+    sides(scene,(Rect){0,0,s->width,s->height},-s->stock,0,COLOR(153,116,77));
     if(!s->dirty_min || s->first_dirty>s->last_dirty){
         plane(scene,0,0,s->width,s->height,0,top);return;
     }
@@ -182,8 +211,10 @@ static void cylinder(Scene *scene,CamMove m,double low,double high,double radius
 static void cutter(Scene *scene,const CamSim *s,double pixel){
     CamMove m=s->current;
     double head=m.z+s->tool_length;
-    uint32_t metal=s->collision?COLOR(244,83,76):COLOR(84,225,237);
-    cylinder(scene,m,m.z,head,s->radius,metal);
+    uint32_t metal=s->collision?COLOR(244,83,76):COLOR(197,210,222);
+    double shoulder=m.z+s->tool_length*.58;
+    cylinder(scene,m,m.z,shoulder,s->radius,metal);
+    cylinder(scene,m,shoulder,head,s->radius,shaded(metal,V(.7,0,.25)));
     double radius=5*pixel/scene->view.scale;
     uint32_t ring=s->collision?COLOR(255,129,120):COLOR(105,241,247);
     Vertex a=V(m.x+radius,m.y,head);
@@ -212,9 +243,11 @@ int sim_render_scaled(SimImage *im,int width,int height,SimProjection view,const
             size_t i=(size_t)y*width+x;im->pixels[i]=background;im->depth[i]=-1e20f;
         }
     }
-    Scene scene={im,view};
+    Scene scene={.image=im,.view=view};
     worktable(&scene,s,samples);
+    scene.wood=1;
     stock(&scene,s);
+    scene.wood=0;
     for(int i=0;i<s->clamp_count;i++){
         SimClamp c=s->clamps[i];
         uint32_t rgb=s->collision==i+1?COLOR(251,74,78):COLOR(247,176,64);
@@ -231,16 +264,16 @@ int sim_render(SimImage *im,int width,int height,SimProjection view,const CamSim
 }
 
 /* Resolve supersampling explicitly so playback and still frames use the same filter. */
-void sim_resolve_2x(SimImage *im){
-    int stride=im->width;
-    int width=stride/2,height=im->height/2;
+void sim_resolve(SimImage *im,int factor){
+    int stride=im->width,width=stride/factor,height=im->height/factor;
+    unsigned count=(unsigned)(factor*factor);
     for(int y=0;y<height;y++)for(int x=0;x<width;x++){
-        size_t src=(size_t)(2*y)*stride+2*x;
-        uint32_t a=im->pixels[src],b=im->pixels[src+1];
-        uint32_t c=im->pixels[src+stride],d=im->pixels[src+stride+1];
-        unsigned r=((a>>16)+(b>>16)+(c>>16)+(d>>16)+2)/4;
-        unsigned g=(((a>>8)&255)+((b>>8)&255)+((c>>8)&255)+((d>>8)&255)+2)/4;
-        unsigned blue=((a&255)+(b&255)+(c&255)+(d&255)+2)/4;
-        im->pixels[(size_t)y*width+x]=COLOR(r,g,blue);
+        size_t src=(size_t)(factor*y)*stride+factor*x;
+        unsigned r=count/2,g=r,b=r;
+        for(int row=0;row<factor;row++)for(int col=0;col<factor;col++){
+            uint32_t c=im->pixels[src+(size_t)row*stride+col];
+            r+=c>>16;g+=(c>>8)&255;b+=c&255;
+        }
+        im->pixels[(size_t)y*width+x]=COLOR(r/count,g/count,b/count);
     }
 }

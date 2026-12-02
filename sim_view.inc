@@ -29,14 +29,15 @@ static Point top_point(Box area,XY p){
 }
 static void draw_sim(H dc,Box area){
     if(area.r<40 || area.b<36)return;
-    int factor=(double)area.r*area.b<=1200000 ? 2 : 1;
+    double pixels=(double)area.r*area.b;
+    int factor=pixels<=450000 && !sim_playing && !dragging ? 3 : pixels<=2100000 ? 2 : 1;
     int width=area.r*factor,height=area.b*factor;
     SimProjection v=projection(area);
     v.scale*=factor;v.x*=factor;v.y*=factor;
     if(!sim_render_scaled(&sim_image,width,height,v,&simulation,factor)){
         fill(dc,area,RGB(24,33,45));return;
     }
-    if(factor==2)sim_resolve_2x(&sim_image);
+    if(factor>1)sim_resolve(&sim_image,factor);
     SimBitmapHeader header={.size=sizeof(header),.width=area.r,.height=-area.b,.planes=1,.bits=32};
     StretchDIBits(dc,0,0,area.r,area.b,0,0,area.r,area.b,sim_image.pixels,&header,0,0x00cc0020u);
 

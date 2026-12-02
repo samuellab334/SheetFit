@@ -670,7 +670,7 @@ static void simulation_controls(void){
     ShowWindow(clamp_label,sim_visible?5:0);
     ShowWindow(speed_label,sim_visible?5:0);
     SetWindowTextW(preview_heading,sim_visible?U("Simulation"):U("Preview"));
-    SetWindowTextW(camera_label,!sim_visible?U("Scroll to zoom / Drag to pan"):
+    SetWindowTextW(camera_label,!sim_visible?U("Scroll to zoom / Middle drag to pan"):
         U("Scroll to zoom / Middle to pan / Shift + middle to orbit"));
     SetWindowTextW(controls[SIM_OPEN],sim_visible?U("Close simulation"):U("Simulate"));
     SetWindowTextW(controls[SIM_PLAY],sim_playing?U("Pause"):U("Play"));
@@ -790,20 +790,20 @@ static LP view_proc(H hwnd,UINT msg,WP w,LP l){
     switch(msg){
         case 0x20a:if(wheel(w,l))return 0;break;
         case 0x201:
-            SetFocus(hwnd);SetCapture(hwnd);
-            if(sim_visible && clamp_mode){clamp_drag=1;clamp_start=clamp_end=p;return 0;}
-            if(sim_visible){ReleaseCapture();return 0;}
-            dragging=1;orbit_drag=zoom_drag=0;drag_from=p;return 0;
-        case 0x204:case 0x207:
-            if(sim_visible && !clamp_drag){
+            if(sim_visible && clamp_mode && !dragging){
+                SetFocus(hwnd);SetCapture(hwnd);
+                clamp_drag=1;clamp_start=clamp_end=p;
+            }
+            return 0;
+        case 0x207:
+            if(!clamp_drag){
                 SetFocus(hwnd);SetCapture(hwnd);
                 dragging=1;drag_from=p;
-                const int middle=msg==0x207,shift=(w&4)!=0;
-                zoom_drag=middle && shift && (w&8);
-                orbit_drag=middle && !sim_top && !clamp_mode && !zoom_drag && shift;
-                return 0;
+                const int shift=(w&4)!=0;
+                zoom_drag=sim_visible && shift && (w&8);
+                orbit_drag=sim_visible && !sim_top && !clamp_mode && !zoom_drag && shift;
             }
-            break;
+            return 0;
         case 0x200:if(clamp_drag){clamp_end=p;InvalidateRect(hwnd,NULL,0);return 0;}
         if(dragging){
             if(zoom_drag){
@@ -819,11 +819,12 @@ static LP view_proc(H hwnd,UINT msg,WP w,LP l){
             }
             drag_from=p;InvalidateRect(hwnd,NULL,0);
         }return 0;
-        case 0x202:if(clamp_drag){finish_clamp(p);return 0;}
-            if(dragging){dragging=0;ReleaseCapture();}return 0;
-        case 0x205:case 0x208:
-            if(dragging){dragging=0;ReleaseCapture();InvalidateRect(hwnd,NULL,0);return 0;}
-            break;
+        case 0x202:
+            if(clamp_drag)finish_clamp(p);
+            return 0;
+        case 0x208:
+            if(dragging){dragging=0;ReleaseCapture();InvalidateRect(hwnd,NULL,0);}
+            return 0;
         case 0x215:dragging=clamp_drag=orbit_drag=zoom_drag=0;return 0;
         case 0x100:if(w!='F' && w!=0x24)break;
             /* F and Home fit the current view. */
@@ -989,7 +990,7 @@ static void build_ui(void){
     control(U("LISTBOX"),U(""),SHEETS,20,549,322,84,TAB|0x00200151u,0);
     preview_heading=label(U("Preview"),377,23,94);
     SendMessageW(preview_heading,48,(WP)heading,1);
-    camera_label=label(U("Scroll to zoom / Drag to pan"),474,24,325);
+    camera_label=label(U("Scroll to zoom / Middle drag to pan"),474,24,325);
     button(U("Simulate"),SIM_OPEN,0,19,116);
     label(U("Stock mm"),377,70,59);edit(U("10"),CAM_STOCK,436,65,43);
     label(U("Through"),487,70,56);edit(U("1.5"),CAM_THROUGH,547,65,43);
