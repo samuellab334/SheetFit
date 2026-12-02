@@ -118,9 +118,16 @@ static void worktable(Scene *scene,const CamSim *s,double pixel){
     double inset=min(span*.012,grid*.45);
     plane(scene,-inset,-inset,s->width+2*inset,s->height+2*inset,-s->stock-.1,COLOR(19,28,38));
 }
-static uint32_t surface_color(double depth,double stock){
-    unsigned dark=(unsigned)min(37,max(0,-depth*37/stock));
-    return COLOR(192-dark,201-dark,210-dark);
+static uint32_t surface_color(double depth,double stock,double wall){
+    if(depth<=-stock)return COLOR(20,50,61);
+    /* Tint exposed floors even on shallow passes. Keep steep walls aluminum
+       with a neutral dark edge so they read the same from either side. */
+    double cut=min(1,max(0,-depth/min(.18,stock*.1)));
+    double floor=cut*(1-wall);
+    double shadow=wall*36;
+    return COLOR((unsigned)(192-146*floor-shadow),
+                 (unsigned)(201-52*floor-shadow),
+                 (unsigned)(210-58*floor-shadow));
 }
 static double z_at(const CamSim *s,int x,int y){
     return -s->stock*s->surface[(size_t)y*s->cols+x]/255.0;
@@ -131,7 +138,9 @@ static double edge_z(const CamSim *s,int x,int y,int last_x,int last_y,double ce
     if(center<=-s->stock)return center;
     int left=x>0?x-1:x,right=x<last_x?x+1:x;
     int down=y>0?y-1:y,up=y<last_y?y+1:y;
-    return (4*center+z_at(s,left,y)+z_at(s,right,y)+z_at(s,x,down)+z_at(s,x,up))*.125;
+    double sides=z_at(s,left,y)+z_at(s,right,y)+z_at(s,x,down)+z_at(s,x,up);
+    double corners=z_at(s,left,down)+z_at(s,left,up)+z_at(s,right,down)+z_at(s,right,up);
+    return (4*center+2*sides+corners)/16;
 }
 static void stock(Scene *scene,const CamSim *s,int samples){
     const uint32_t top=COLOR(192,201,210);
@@ -173,16 +182,15 @@ static void stock(Scene *scene,const CamSim *s,int samples){
             if(za==zb && za==zc && za==zd){
                 int stop=x+1;
                 while(!smooth && stop<=hi && z_at(s,stop+1,y)==za && z_at(s,stop+1,y+1)==za)stop++;
-                plane(scene,x0,a,(stop+.5)*p,b,za,za<=-s->stock?COLOR(37,42,46):surface_color(za,s->stock));
+                plane(scene,x0,a,(stop+.5)*p,b,za,surface_color(za,s->stock,0));
                 x=stop;continue;
             }
             /* Interpolated triangles give continuous kerf walls and retain the actual depth. */
             Vertex A=V(x0,a,za),B=V(x1,a,zb),C=V(x1,b,zc),D=V(x0,b,zd);
             Vertex mid=V((x0+x1)*.5,(a+b)*.5,(za+zb+zc+zd)*.25);
             double rise=max(max(za,zb),max(zc,zd))-min(min(za,zb),min(zc,zd));
-            unsigned wall=(unsigned)min(19,19*rise/(rise+p));
-            uint32_t base=surface_color(mid.z,s->stock);
-            uint32_t color=COLOR((base>>16)-wall,((base>>8)&255)-wall,(base&255)-wall);
+            double wall=rise/(rise+p*.7);
+            uint32_t color=surface_color(mid.z,s->stock,wall);
             draw_triangle(scene,A,B,mid,color);draw_triangle(scene,B,C,mid,color);
             draw_triangle(scene,C,D,mid,color);draw_triangle(scene,D,A,mid,color);
             x++;
