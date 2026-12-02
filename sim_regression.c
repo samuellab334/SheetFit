@@ -45,6 +45,11 @@ static void test_material(void){
     CamSim s={0};
     assert(sim_build(&s,&plan,&cam,90,70));
     check_export(&s,&plan,&cam);
+    assert(!sim_check_job(&s));
+    int good_feed=s.moves[1].feed, good_rapid=s.moves[1].rapid;
+    s.moves[1].rapid=0;s.moves[1].feed=0;
+    assert(sim_check_job(&s));
+    s.moves[1].rapid=good_rapid;s.moves[1].feed=good_feed;
     assert(sim_advance(&s,0.25)==1);
     assert(cell(&s,10,10)==0);
     assert(sim_advance(&s,s.duration)==0);
@@ -79,6 +84,8 @@ static void test_collision(void){
     s.moves[1]=(CamMove){80,10,15,0,1};
     assert(sim_add_clamp(&s,(Rect){60,9,3,3},20));
     assert(sim_add_clamp(&s,(Rect){30,9,3,3},20));
+    assert(strstr(sim_check_job(&s),"modeled clamp"));
+    assert(s.next==1 && s.elapsed==0 && !s.collision);
     assert(sim_advance(&s,5)==-1 && s.collision==2);
     assert(fabs(s.current.x-28)<.0001 && s.current.z==15);
     assert(cell(&s,15,10)==0);

@@ -17,6 +17,7 @@ typedef struct {
 } CamSim;
 
 int sim_build(CamSim *,const CamPlan *,const CamSettings *,double,double);
+const char *sim_check_job(const CamSim *);
 void sim_free(CamSim *);
 void sim_reset(CamSim *);
 int sim_add_clamp(CamSim *,Rect,double);

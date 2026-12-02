@@ -95,6 +95,28 @@ static int collides(const CamSim *s,const CamMove a,const CamMove b,SimClamp c){
     }
     return 0;
 }
+const char *sim_check_job(const CamSim *s){
+    if(s->count<2 || !s->moves || !s->moves[0].rapid || s->moves[0].z<=0)
+        return "The generated job must start at clearance.";
+    int cutting=0;
+    for(int i=0;i<s->count;i++){
+        CamMove move=s->moves[i];
+        if(!isfinite(move.x) || !isfinite(move.y) || !isfinite(move.z))
+            return "The generated job contains an invalid coordinate.";
+        if(move.rapid){
+            if(move.z<0 || (i && s->moves[i-1].z<0 &&
+               (move.x!=s->moves[i-1].x || move.y!=s->moves[i-1].y)))
+                return "The generated job contains a rapid move below stock top.";
+        }else{
+            if(move.feed<=0)return "The generated job contains an invalid feed.";
+            cutting|=move.z<0;
+        }
+        for(int j=0;j<s->clamp_count;j++)
+            if(collides(s,s->moves[i?i-1:0],move,s->clamps[j]))
+                return "The generated job hits a modeled clamp. Change the setup before sending.";
+    }
+    return cutting?NULL:"The generated job contains no cutting moves below stock top.";
+}
 static void remove_stock(CamSim *s,CamMove a,CamMove b){
     if(b.rapid || (a.z>=0 && b.z>=0))return;
     double r=s->radius,p=s->pitch,dx=b.x-a.x,dy=b.y-a.y,d=dx*dx+dy*dy;

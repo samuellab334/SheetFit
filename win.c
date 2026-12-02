@@ -1,5 +1,4 @@
 #include "nest.h"
-#include "nc_check.h"
 #include "cam.h"
 #include "sim.h"
 #include "offline_send.h"
@@ -79,8 +78,8 @@ extern int _wremove(const W *);
 
 enum { ADD=100, PARTS, QTY, APPLY, REMOVE_PART, WIDTH, HEIGHT, MARGIN, GAP,
        ROTATE, LEGACY, SHEETS,
-       RUN, PREV, NEXT, STOCK, SAVE, CHECK_NC, CAM_STOCK, CAM_THROUGH, CAM_TOOL,
-       CAM_STEP, CAM_PREVIEW, CAM_SAVE, SIM_OPEN, SIM_PLAY, SIM_RESTART, SIM_SPEED,
+       RUN, PREV, NEXT, STOCK, SAVE, CAM_STOCK, CAM_THROUGH, CAM_TOOL,
+       CAM_STEP, CAM_SAVE, SIM_OPEN, SIM_PLAY, SIM_RESTART, SIM_SPEED,
        SIM_VIEW, SIM_CLAMP, SIM_HEIGHT, SIM_CLEAR, SIM_SEND_OFFLINE, SIM_AMC_TEST };
 enum { WM_DESTROY=2, WM_SIZE=5, WM_PAINT=15, WM_GETMINMAXINFO=36,
        WM_COMMAND=273, WM_DROPFILES=563, LB_ADDSTRING=384, LB_SETCURSEL=390,
@@ -111,7 +110,9 @@ static SimImage sim_image;
 static int sim_visible,sim_top,sim_playing,clamp_mode,clamp_drag,sim_speed=74,orbit_drag,zoom_drag;
 static double sim_yaw=-.42,sim_elevation=.65;
 static XY clamp_start,clamp_end;
-static H clamp_label,speed_label,camera_label;
+static const DWORD simulation_toolbar=RGB(225,236,241);
+static H simulation_toolbar_brush;
+static H clamp_label,speed_label,camera_label,preview_heading;
 static DWORD sim_tick;
 extern DWORD GetTickCount(void);
 static void position(int width,int height);
@@ -245,8 +246,7 @@ static void update_preview(void){
     }
     ascii(w,s,120);SetWindowTextW(page_label,w);
     if(sim_visible && (!valid || !show_sheet || cam_sheet!=sheet))close_simulation();
-    EnableWindow(controls[SIM_OPEN],valid && show_sheet && cam_sheet==sheet);
-    EnableWindow(controls[CAM_PREVIEW],valid && show_sheet);
+    EnableWindow(controls[SIM_OPEN],valid && show_sheet);
     EnableWindow(controls[CAM_SAVE],valid && show_sheet && cam_sheet==sheet);
     EnableWindow(controls[SAVE],valid && show_sheet);EnableWindow(controls[STOCK],valid && show_sheet);
     EnableWindow(controls[PREV],valid && show_sheet && sheet>0);
@@ -296,55 +296,6 @@ static void open_file(void){
         }
     }
     else if(CommDlgExtendedError())message("Windows could not open the file picker.",1);
-}
-static void inspect_nc(void){
-    FileDialog dialog={0};
-    path[0]=0;
-    dialog.size=sizeof(dialog);dialog.owner=mainwin;
-    dialog.filter=U("MultiCam NC file\0*.cnc;*.nc\0All files\0*.*\0");
-    dialog.file=path;dialog.fileMax=PATHSIZE;dialog.flags=0x00081808;
-    dialog.title=U("Choose a Fusion NC file to check");
-    if(!GetOpenFileNameW(&dialog)){
-        if(CommDlgExtendedError())message("Windows could not open the file picker.",1);
-        return;
-    }
-    FILE *file=_wfopen(path,U("rb"));
-    if(!file){message("SheetFit could not open the NC file.",1);return;}
-    NcCheck result;
-    const char *error=check_multicam_nc(file,&result);
-    fclose(file);
-    char line[256];
-    if(error){
-        if(result.error_line)snprintf(line,sizeof(line),"Line %u. %s",result.error_line,error);
-        else snprintf(line,sizeof(line),"%s",error);
-        message(line,1);
-        return;
-    }
-    W report[1536], wide[256];
-    copy(report,U("Fusion NC check with Z0 at stock top\r\n\r\n"),1536);
-    if(result.has_clearance){
-        snprintf(line,sizeof(line),"First rapid Z  %+.3f mm\r\n",result.clearance);
-        ascii(wide,line,256);append(report,wide,1536);
-    }else append(report,U("No rapid Z clearance was found.\r\n"),1536);
-    snprintf(line,sizeof(line),"Lowest feed-move Z  %+.3f mm\r\n",result.deepest);
-    ascii(wide,line,256);append(report,wide,1536);
-    if(result.has_ramp){
-        snprintf(line,sizeof(line),"First ramp  %+.3f to %+.3f mm\r\n",
-                 result.ramp_start,result.ramp_end);
-        ascii(wide,line,256);append(report,wide,1536);
-    }
-    if(result.has_feed){
-        snprintf(line,sizeof(line),"Programmed feed words  %.1f to %.1f (check post feed units)\r\n",
-                 result.feed_min,result.feed_max);
-        ascii(wide,line,256);append(report,wide,1536);
-    }
-    append(report,U("\r\n"),1536);
-    if(result.rapid_below_top)append(report,U("Warning: A rapid move uses Z below stock top.\r\n"),1536);
-    if(result.xy_before_lift)append(report,U("Warning: XY motion comes before the first rapid Z.\r\n"),1536);
-    if(result.ramp_up)append(report,U("Review the upward XY/Z moves at or below stock top.\r\n"),1536);
-    if(result.machine_return)append(report,U("G98 machine return is outside this check.\r\n"),1536);
-    append(report,U("\r\nChecks the posted file only. ToolPath conversion and machine motion require separate verification."),1536);
-    MessageBoxW(mainwin,report,U("Check NC"),result.rapid_below_top || result.xy_before_lift ? 0x30 : 0x40);
 }
 static int apply_qty(void){
     int i=selected();
@@ -453,21 +404,19 @@ static void finish_job(void){
     }
     SendMessageW(controls[SHEETS],LB_SETCURSEL,sheet,0);update_preview();
     if(was_fill){char result[160];snprintf(result,sizeof(result),"Sheet %d: added %d stock parts.%s",sheet+1,added,nest.count==MAX_ITEMS?" Job limit of 2,000 placements reached.":"");message(result,0);return;}
-    message("Nest ready. Review the sheet and export its DXF.",0);
+    message("Nest ready. Choose Simulate to review the toolpath, or save the sheet DXF.",0);
 }
-static void preview_cam(void){
-    if(!valid || !show_sheet)return;
+static int prepare_cam(void){
+    if(!valid || !show_sheet)return 0;
     clear_cam();
     if(!input(CAM_STOCK,&cam_settings.stock) || !input(CAM_THROUGH,&cam_settings.breakthrough) ||
        !input(CAM_TOOL,&cam_settings.diameter) || !input(CAM_STEP,&cam_settings.stepdown)){
-        update_preview();message("Enter CAM dimensions in millimetres.",1);return;
+        update_preview();message("Enter CAM dimensions in millimetres.",1);return 0;
     }
     const char *error=cam_plan(parts,&nest,sheet,&setup,&cam_settings,&cam);
-    if(error){update_preview();message(error,1);return;}
+    if(error){update_preview();message(error,1);return 0;}
     cam_sheet=sheet;update_preview();
-    message(cam.border_intrusion?
-            "CAM preview. White = cutter path. Yellow = tabs. Cutter enters the nesting border.":
-            "CAM preview. White = cutter path. Yellow = tabs. Review before saving test NC.",0);
+    return 1;
 }
 static void save_sheet(int cnc){
     if(!valid)return;
@@ -517,7 +466,7 @@ static void save_sheet(int cnc){
     if(!ok || !MoveFileExW(temp,path,1|8)){
         _wremove(temp);message("The export could not be saved. Check the destination and free space.",1);return;
     }
-    message(cnc?"Test NC saved. Review it with Check NC and verify in ToolPath.":
+    message(cnc?"Test NC saved. Verify the exported file in ToolPath.":
             "Sheet DXF saved. Only part geometry and its layers were exported.",0);
 }
 
@@ -565,7 +514,7 @@ static void draw_part_row(const DrawItem *row){
     if(row->state&16)DrawFocusRect(row->dc,&row->r);
 }
 static void draw_action(const DrawItem *row){
-    int primary=row->id==RUN || row->id==SAVE;
+    int primary=row->id==RUN || row->id==SAVE || row->id==SIM_OPEN || row->id==SIM_PLAY;
     int disabled=(row->state&4)!=0,pressed=(row->state&1)!=0;
     DWORD bg=disabled?field:primary?(pressed?RGB(0,78,74):accent):
         pressed?RGB(216,228,235):RGB(232,240,245);
@@ -720,8 +669,9 @@ static void simulation_controls(void){
     EnableWindow(controls[SIM_AMC_TEST],sim_visible && simulation.count>=2);
     ShowWindow(clamp_label,sim_visible?5:0);
     ShowWindow(speed_label,sim_visible?5:0);
+    SetWindowTextW(preview_heading,sim_visible?U("Simulation"):U("Preview"));
     SetWindowTextW(camera_label,!sim_visible?U("Scroll to zoom / Drag to pan"):
-        U("Middle: pan / Shift+middle: orbit"));
+        U("Scroll to zoom / Middle to pan / Shift + middle to orbit"));
     SetWindowTextW(controls[SIM_OPEN],sim_visible?U("Close simulation"):U("Simulate"));
     SetWindowTextW(controls[SIM_PLAY],sim_playing?U("Pause"):U("Play"));
     SetWindowTextW(controls[SIM_VIEW],sim_top?U("3D view"):U("Top view"));
@@ -757,15 +707,15 @@ static void simulation_status(void){
         int percent=s->next>=s->count?100:s->duration>0?(int)(100*s->elapsed/s->duration):0;
         if(percent>99 && s->next<s->count)percent=99;
         snprintf(text,sizeof(text),
-                 "Simulation %d%% | Z %+.2f mm | %d clamps | Grid %.2f mm | Modeled cutter length %.0f mm"
-                 " | Ramp %d mm/min programmed (MultiCam speed unverified)",
-                 percent,s->current.z,s->clamp_count,s->pitch,s->tool_length,CAM_RAMP_FEED_MM_MIN);
+                 "Progress %d%%   |   Cutter Z %+.2f mm   |   Clamps %d%s",
+                 percent,s->current.z,s->clamp_count,cam.border_intrusion?"   |   Cutter enters the sheet border":"");
     }
     message(text,0);
 }
 static void open_simulation(void){
-    if(sim_visible){close_simulation();message("CAM preview. White = cutter path. Yellow = tabs.",0);return;}
-    if(!valid || !show_sheet || cam_sheet!=sheet)return;
+    if(sim_visible){close_simulation();message("Sheet preview. White shows the cutter path. Yellow marks tabs.",0);return;}
+    if(!valid || !show_sheet)return;
+    if(cam_sheet!=sheet && !prepare_cam())return;
     if(!simulation.count && !sim_build(&simulation,&cam,&cam_settings,setup.width,setup.height)){
         message("Could not prepare the simulation. Try a smaller sheet.",1);return;
     }
@@ -777,7 +727,9 @@ static void send_offline_simulation(int multicam){
     if(!sim_visible || simulation.count<2)return;
     pause_simulation();
     simulation_controls();
-    const char *error=multicam?offline_send_multicam(&simulation):offline_send(&simulation);
+    const char *error=sim_check_job(&simulation);
+    if(error){message(error,1);return;}
+    error=multicam?offline_send_multicam(&simulation):offline_send(&simulation);
     if(error)message(error,1);
     else{
         char text[120];
@@ -890,8 +842,7 @@ static void position(int width,int height){
     if(!view || width<760 || height<340)return;
     int preview_top=sim_visible?176:112;
     MoveWindow(view,377,preview_top,width-397,height-preview_top-85,1);
-    MoveWindow(controls[SIM_OPEN],width-269,19,116,28,1);
-    MoveWindow(controls[CHECK_NC],width-145,19,125,28,1);
+    MoveWindow(controls[SIM_OPEN],width-150,16,130,34,1);
     MoveWindow(status,20,height-32,width-40,22,1);
     MoveWindow(page_label,377,height-64,width-738,25,1);
     MoveWindow(controls[PREV],width-365,height-70,52,32,1);
@@ -915,6 +866,10 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             fill(dc,(Box){359,69,360,r.b-42},RGB(218,229,236));
             fill(dc,(Box){20,281,342,282},RGB(218,229,236));
             fill(dc,(Box){20,500,342,501},RGB(218,229,236));
+            if(sim_visible){
+                fill(dc,(Box){377,100,r.r-20,171},simulation_toolbar);
+                fill(dc,(Box){377,170,r.r-20,171},RGB(206,221,230));
+            }
             fill(dc,(Box){20,r.b-39,r.r-20,r.b-38},RGB(218,229,236));
             EndPaint(hwnd,&paint);return 0;
         }
@@ -924,6 +879,9 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
         case 0x135: /* WM_CTLCOLORBTN */
         case 0x138: /* WM_CTLCOLORSTATIC */
             SetTextColor((H)w,(H)l==status?muted:ink);
+            if(sim_visible && ((H)l==speed_label || (H)l==clamp_label)){
+                SetBkColor((H)w,simulation_toolbar);return (LP)simulation_toolbar_brush;
+            }
             SetBkColor((H)w,paper);return (LP)paper_brush;
         case 0x2c: /* WM_MEASUREITEM */
             if(w==PARTS || w==SHEETS){((MeasureItem *)l)->height=24;return 1;}break;
@@ -954,7 +912,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             for(int i=0;i<part_count;i++)free_part(&parts[i]);
             for(int i=MAX_PARTS-extras;i<MAX_PARTS;i++)free_part(&parts[i]);
             DeleteObject(font);DeleteObject(heading);DeleteObject(brand);
-            DeleteObject(paper_brush);DeleteObject(field_brush);
+            DeleteObject(paper_brush);DeleteObject(field_brush);DeleteObject(simulation_toolbar_brush);
             PostQuitMessage(0);return 0;
         case WM_DROPFILES:{
             if(worker){DragFinish((H)w);return 0;}
@@ -981,7 +939,6 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             if(notification!=0)return 0;
             switch(id){
                 case ADD:open_file();break;
-                case CHECK_NC:inspect_nc();break;
                 case APPLY:if(apply_qty())message("Quantity applied.",0);break;
                 case REMOVE_PART:remove_part();break;
                 case ROTATE:dirty();break;
@@ -990,9 +947,8 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
                 case PREV:if(valid && sheet>0){sheet--;SendMessageW(controls[SHEETS],LB_SETCURSEL,sheet,0);update_preview();}break;
                 case NEXT:if(valid && sheet+1<nest.sheets){sheet++;SendMessageW(controls[SHEETS],LB_SETCURSEL,sheet,0);update_preview();}break;
                 case SAVE:if(apply_qty() && valid)save_sheet(0);break;
-                case CAM_PREVIEW:if(apply_qty())preview_cam();break;
                 case CAM_SAVE:if(apply_qty())save_sheet(1);break;
-                case SIM_OPEN:open_simulation();break;
+                case SIM_OPEN:if(apply_qty())open_simulation();break;
                 case SIM_SEND_OFFLINE:send_offline_simulation(0);break;
                 case SIM_AMC_TEST:send_offline_simulation(1);break;
                 case SIM_PLAY:toggle_playback();break;
@@ -1031,26 +987,25 @@ static void build_ui(void){
     SendMessageW(label(U("Nested sheets"),20,521,168),48,(WP)heading,1);
     button(U("Fill with stock..."),STOCK,192,514,150);
     control(U("LISTBOX"),U(""),SHEETS,20,549,322,84,TAB|0x00200151u,0);
-    SendMessageW(label(U("Preview"),377,23,94),48,(WP)heading,1);
-    camera_label=label(U("Scroll to zoom / Drag to pan"),474,24,212);
+    preview_heading=label(U("Preview"),377,23,94);
+    SendMessageW(preview_heading,48,(WP)heading,1);
+    camera_label=label(U("Scroll to zoom / Drag to pan"),474,24,325);
     button(U("Simulate"),SIM_OPEN,0,19,116);
-    button(U("Check NC..."),CHECK_NC,0,19,125);
     label(U("Stock mm"),377,70,59);edit(U("10"),CAM_STOCK,436,65,43);
     label(U("Through"),487,70,56);edit(U("1.5"),CAM_THROUGH,547,65,43);
     label(U("Cutter"),599,70,43);edit(U("4"),CAM_TOOL,643,65,40);
     label(U("Stepdown"),692,70,63);edit(U("1.5"),CAM_STEP,758,65,42);
-    button(U("Preview CAM"),CAM_PREVIEW,810,64,112);
-    button(U("Play"),SIM_PLAY,377,105,60);button(U("Restart"),SIM_RESTART,443,105,65);
+    button(U("Play"),SIM_PLAY,383,105,60);button(U("Restart"),SIM_RESTART,449,105,65);
     control(U("msctls_trackbar32"),U(""),SIM_SPEED,520,105,180,29,TAB|0x10,0);
     SendMessageW(controls[SIM_SPEED],0x406,1,100<<16);
     SendMessageW(controls[SIM_SPEED],0x405,1,sim_speed);
     speed_label=label(U(""),707,111,61);
     button(U("Top view"),SIM_VIEW,771,105,85);
-    button(U("Add clamp"),SIM_CLAMP,377,137,88);
+    button(U("Add clamp"),SIM_CLAMP,383,137,88);
     clamp_label=label(U("Height mm"),475,143,70);edit(U("20"),SIM_HEIGHT,546,138,45);
     button(U("Clear clamps"),SIM_CLEAR,601,137,105);
-    button(U("Send offline"),SIM_SEND_OFFLINE,717,137,114);
-    button(U("MultiCam test"),SIM_AMC_TEST,837,137,106);
+    button(U("Test trace"),SIM_SEND_OFFLINE,717,137,114);
+    button(U("Test MultiCam"),SIM_AMC_TEST,837,137,106);
     simulation_controls();
     view=control(U("RouterNestPreview"),U(""),0,377,112,680,500,0,0);
     page_label=label(U(""),377,588,500);
@@ -1081,6 +1036,7 @@ void entry(void){
     mainwin=CreateWindowExW(0,U("RouterNestWindow"),title,0x06cf0000u,
         (int)0x80000000,0,1160,805,NULL,NULL,instance,NULL);
     if(!mainwin)ExitProcess(1);
+    simulation_toolbar_brush=CreateSolidBrush(simulation_toolbar);
     build_ui();DragAcceptFiles(mainwin,1);
     ShowWindow(mainwin,5);UpdateWindow(mainwin);
     Msg msg;int next;
