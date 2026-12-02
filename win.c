@@ -107,14 +107,15 @@ static CamSettings cam_settings;
 static int cam_sheet=-1;
 static CamSim simulation;
 static SimImage sim_image;
-static int sim_visible,sim_top,sim_playing,clamp_mode,clamp_drag,sim_speed=74,orbit_drag,zoom_drag;
+static int sim_visible,sim_top,sim_playing,clamp_mode,clamp_drag,sim_speed=49,orbit_drag,zoom_drag;
 static double sim_yaw=-.42,sim_elevation=.65;
 static XY clamp_start,clamp_end;
 static const DWORD simulation_toolbar=RGB(225,236,241);
 static H simulation_toolbar_brush;
 static H clamp_label,speed_label,camera_label,preview_heading;
-static DWORD sim_tick;
-extern DWORD GetTickCount(void);
+static int64_t sim_tick,sim_frequency;
+extern BOOL QueryPerformanceCounter(int64_t *);
+extern BOOL QueryPerformanceFrequency(int64_t *);
 static void position(int width,int height);
 static void simulation_controls(void);
 static void close_simulation(void);
@@ -741,20 +742,27 @@ static void send_offline_simulation(int multicam){
 static void toggle_playback(void){
     if(sim_playing)pause_simulation();
     else if(!clamp_mode && !simulation.collision && simulation.next<simulation.count){
-        sim_tick=GetTickCount();
-        sim_playing=SetTimer(mainwin,2,50,NULL)!=0;
+        QueryPerformanceFrequency(&sim_frequency);
+        QueryPerformanceCounter(&sim_tick);
+        sim_playing=SetTimer(mainwin,2,16,NULL)!=0;
         if(!sim_playing){message("Windows could not start playback.",1);return;}
     }
     simulation_controls();
     InvalidateRect(view,NULL,0);
 }
 static void sim_frame(void){
-    DWORD now=GetTickCount(),delta=now-sim_tick;
+    int64_t now;
+    if(!QueryPerformanceCounter(&now) || sim_frequency<=0)return;
+    double delta=(double)(now-sim_tick)/sim_frequency;
     sim_tick=now;
-    if(delta>150)delta=150;
-    int state=sim_advance(&simulation,delta*playback_speed()/1000.0);
+    if(delta<=0)return;
+    if(delta>.1)delta=.1;
+    int before=simulation.duration>0?(int)(100*simulation.elapsed/simulation.duration):0;
+    int state=sim_advance(&simulation,delta*playback_speed());
     if(state<=0){pause_simulation();simulation_controls();}
-    simulation_status();InvalidateRect(view,NULL,0);
+    if(state<=0 || (simulation.duration>0 && (int)(100*simulation.elapsed/simulation.duration)!=before))
+        simulation_status();
+    InvalidateRect(view,NULL,0);
 }
 static void place_clamp(void){
     if(clamp_mode){

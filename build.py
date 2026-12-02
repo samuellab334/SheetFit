@@ -16,7 +16,7 @@ DEST = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else PROJECT / "SheetFit
 
 LIBRARIES = {
     "COMCTL32.dll": "InitCommonControlsEx",
-    "KERNEL32.dll": "CreateThread WaitForSingleObject GetTickCount GetModuleHandleW ExitProcess CreateFileW CloseHandle MoveFileExW WriteFile ReadFile PeekNamedPipe Sleep GetModuleFileNameW GetSystemDirectoryW GetCurrentProcessId CreateProcessW",
+    "KERNEL32.dll": "CreateThread WaitForSingleObject QueryPerformanceCounter QueryPerformanceFrequency GetModuleHandleW ExitProcess CreateFileW CloseHandle MoveFileExW WriteFile ReadFile PeekNamedPipe Sleep GetModuleFileNameW GetSystemDirectoryW GetCurrentProcessId CreateProcessW",
     "USER32.dll": """CreatePopupMenu AppendMenuW DestroyMenu TrackPopupMenu GetWindowRect DrawFocusRect DrawTextW GetFocus ScreenToClient SetCapture SetFocus ReleaseCapture SetTimer KillTimer RegisterClassExW CreateWindowExW DefWindowProcW ShowWindow
         UpdateWindow GetMessageW TranslateMessage DispatchMessageW PostQuitMessage
         LoadCursorW LoadIconW SendMessageW SetWindowTextW GetWindowTextW EnableWindow MoveWindow

@@ -46,7 +46,7 @@ int sim_build(CamSim *s,const CamPlan *plan,const CamSettings *cam,double width,
        !isfinite(cam->diameter)||cam->diameter<=0||!isfinite(cam->stock)||cam->stock<=0)return 0;
     s->width=width;s->height=height;s->stock=cam->stock;s->radius=cam->diameter*.5;
     s->tool_length=25;
-    s->pitch=max(max(.16,cam->diameter/16),max(width/6000,height/4200));
+    s->pitch=max(max(.06,cam->diameter/48),max(width/6000,height/4200));
     s->cols=(int)(width/s->pitch)+1;s->rows=(int)(height/s->pitch)+1;
     s->removed=calloc((size_t)s->cols*s->rows,1);
     s->surface=calloc((size_t)s->cols*s->rows,1);

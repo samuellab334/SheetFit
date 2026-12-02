@@ -3,7 +3,7 @@
 #include <stdlib.h>
 
 typedef struct {double x,y,z;} Vertex;
-typedef struct {SimImage *image;SimProjection view;int wood;} Scene;
+typedef struct {SimImage *image;SimProjection view;} Scene;
 #define COLOR(r,g,b) ((uint32_t)((r)<<16|(g)<<8|(b)))
 #define V(x,y,z) ((Vertex){x,y,z})
 
@@ -24,24 +24,6 @@ static uint32_t shaded(uint32_t rgb,Vertex n){
     if(length<1e-12)return rgb;
     double lit=.66+.34*max(0,(-.29*n.x-.39*n.y+.875*n.z)/length);
     unsigned r=(unsigned)((rgb>>16)*lit),g=(unsigned)(((rgb>>8)&255)*lit),b=(unsigned)((rgb&255)*lit);
-    return COLOR(r,g,b);
-}
-/* Grain runs along the sheet and stays attached as the camera moves. */
-static double grain_wave(double phase){
-    /* Smooth periodic approximation used for the high-frequency material shader. */
-    double t=phase*(1/6.283185307179586);
-    t-=floor(t+.5);
-    double wave=t*(8-16*fabs(t));
-    return .775*wave+.225*wave*fabs(wave);
-}
-static uint32_t wood_color(uint32_t rgb,double x,double y,double footprint){
-    double ribbon=y*.49+3.7*grain_wave(x*.017)+1.2*grain_wave(x*.069+y*.13);
-    double grain=.56*grain_wave(ribbon)+.29*grain_wave(ribbon*2.8+.8)+.15*grain_wave(ribbon*6.4);
-    double strength=1/(1+footprint*.85);
-    int value=(int)(grain*18*strength+4*grain_wave(y*.082+x*.009));
-    unsigned r=(unsigned)min(255,max(0,(int)(rgb>>16)+value));
-    unsigned g=(unsigned)min(255,max(0,(int)((rgb>>8)&255)+value));
-    unsigned b=(unsigned)min(255,max(0,(int)(rgb&255)+value));
     return COLOR(r,g,b);
 }
 static void draw_triangle(Scene *s,Vertex a,Vertex b,Vertex c,uint32_t rgb){
@@ -70,19 +52,8 @@ static void draw_triangle(Scene *s,Vertex a,Vertex b,Vertex c,uint32_t rgb){
                 float *depth=im->depth+(size_t)y*im->width;
                 uint32_t *pixels=im->pixels+(size_t)y*im->width;
                 double z=a.z+(x0+.5-a.x)*dzdx+(y+.5-a.y)*dzdy;
-                double footprint=1/s->view.scale;
-                double screen_y=(s->view.y-y-.5)*footprint;
                 for(int x=x0;x<=x1;x++){
-                    if(z>=depth[x]){
-                        depth[x]=(float)z;
-                        if(s->wood){
-                            double horizontal=(x+.5-s->view.x)*footprint;
-                            double across=s->view.tilt*screen_y-s->view.lift*z;
-                            double wx=s->view.c*horizontal+s->view.s*across;
-                            double wy=-s->view.s*horizontal+s->view.c*across;
-                            pixels[x]=wood_color(rgb,wx,wy,footprint);
-                        }else pixels[x]=rgb;
-                    }
+                    if(z>=depth[x]){depth[x]=(float)z;pixels[x]=rgb;}
                     z+=dzdx;
                 }
             }
@@ -148,15 +119,23 @@ static void worktable(Scene *scene,const CamSim *s,double pixel){
     plane(scene,-inset,-inset,s->width+2*inset,s->height+2*inset,-s->stock-.1,COLOR(19,28,38));
 }
 static uint32_t surface_color(double depth,double stock){
-    unsigned dark=(unsigned)min(78,max(0,-depth*78/stock));
-    return COLOR(216-dark,187-dark,147-dark);
+    unsigned dark=(unsigned)min(37,max(0,-depth*37/stock));
+    return COLOR(192-dark,201-dark,210-dark);
 }
 static double z_at(const CamSim *s,int x,int y){
     return -s->stock*s->surface[(size_t)y*s->cols+x]/255.0;
 }
-static void stock(Scene *scene,const CamSim *s){
-    const uint32_t top=COLOR(216,187,147);
-    sides(scene,(Rect){0,0,s->width,s->height},-s->stock,0,COLOR(153,116,77));
+/* Filter the display mesh around a cut edge, leaving the stock and tool model
+   at their original resolution. Fully cut samples retain their full depth. */
+static double edge_z(const CamSim *s,int x,int y,int last_x,int last_y,double center){
+    if(center<=-s->stock)return center;
+    int left=x>0?x-1:x,right=x<last_x?x+1:x;
+    int down=y>0?y-1:y,up=y<last_y?y+1:y;
+    return (4*center+z_at(s,left,y)+z_at(s,right,y)+z_at(s,x,down)+z_at(s,x,up))*.125;
+}
+static void stock(Scene *scene,const CamSim *s,int samples){
+    const uint32_t top=COLOR(192,201,210);
+    sides(scene,(Rect){0,0,s->width,s->height},-s->stock,0,COLOR(121,134,148));
     if(!s->dirty_min || s->first_dirty>s->last_dirty){
         plane(scene,0,0,s->width,s->height,0,top);return;
     }
@@ -165,33 +144,47 @@ static void stock(Scene *scene,const CamSim *s){
     while(last_y>0 && (last_y+.5)*s->pitch>s->height)last_y--;
     if(last_x<1 || last_y<1){plane(scene,0,0,s->width,s->height,0,top);return;}
     double p=s->pitch;
-    int start=s->first_dirty>0?s->first_dirty-1:0;
-    int end=s->last_dirty<last_y?s->last_dirty:last_y-1;
+    int smooth=scene->view.scale*p>samples*.65;
+    int start=(int)max(0,s->first_dirty-1-smooth);
+    int end=(int)min(last_y-1,s->last_dirty+smooth);
     plane(scene,0,0,s->width,(start+.5)*p,0,top);
     plane(scene,0,(end+1.5)*p,s->width,s->height,0,top);
     for(int y=start;y<=end;y++){
         int lo=(int)min(s->dirty_min[y],s->dirty_min[y+1]);
         int hi=(int)max(s->dirty_max[y],s->dirty_max[y+1]);
+        if(smooth && y>0){
+            lo=(int)min(lo,s->dirty_min[y-1]);hi=(int)max(hi,s->dirty_max[y-1]);
+        }
+        if(smooth && y+2<=last_y){
+            lo=(int)min(lo,s->dirty_min[y+2]);hi=(int)max(hi,s->dirty_max[y+2]);
+        }
         double a=(y+.5)*p,b=a+p;
         if(lo>hi){plane(scene,0,a,s->width,b,0,top);continue;}
-        lo=(int)max(0,lo-1);hi=(int)min(last_x-1,hi);
+        lo=(int)max(0,lo-1-smooth);hi=(int)min(last_x-1,hi+smooth);
         plane(scene,0,a,(lo+.5)*p,b,0,top);
         plane(scene,(hi+1.5)*p,a,s->width,b,0,top);
         for(int x=lo;x<=hi;){
             double za=z_at(s,x,y),zb=z_at(s,x+1,y),zc=z_at(s,x+1,y+1),zd=z_at(s,x,y+1);
             double x0=(x+.5)*p,x1=x0+p;
+            if(smooth){
+                za=edge_z(s,x,y,last_x,last_y,za);zb=edge_z(s,x+1,y,last_x,last_y,zb);
+                zc=edge_z(s,x+1,y+1,last_x,last_y,zc);zd=edge_z(s,x,y+1,last_x,last_y,zd);
+            }
             if(za==zb && za==zc && za==zd){
                 int stop=x+1;
-                while(stop<=hi && z_at(s,stop+1,y)==za && z_at(s,stop+1,y+1)==za)stop++;
+                while(!smooth && stop<=hi && z_at(s,stop+1,y)==za && z_at(s,stop+1,y+1)==za)stop++;
                 plane(scene,x0,a,(stop+.5)*p,b,za,za<=-s->stock?COLOR(37,42,46):surface_color(za,s->stock));
                 x=stop;continue;
             }
             /* Interpolated triangles give continuous kerf walls and retain the actual depth. */
             Vertex A=V(x0,a,za),B=V(x1,a,zb),C=V(x1,b,zc),D=V(x0,b,zd);
             Vertex mid=V((x0+x1)*.5,(a+b)*.5,(za+zb+zc+zd)*.25);
-            uint32_t color=surface_color(mid.z,s->stock);
-            triangle(scene,A,B,mid,color);triangle(scene,B,C,mid,color);
-            triangle(scene,C,D,mid,color);triangle(scene,D,A,mid,color);
+            double rise=max(max(za,zb),max(zc,zd))-min(min(za,zb),min(zc,zd));
+            unsigned wall=(unsigned)min(19,19*rise/(rise+p));
+            uint32_t base=surface_color(mid.z,s->stock);
+            uint32_t color=COLOR((base>>16)-wall,((base>>8)&255)-wall,(base&255)-wall);
+            draw_triangle(scene,A,B,mid,color);draw_triangle(scene,B,C,mid,color);
+            draw_triangle(scene,C,D,mid,color);draw_triangle(scene,D,A,mid,color);
             x++;
         }
     }
@@ -245,9 +238,7 @@ int sim_render_scaled(SimImage *im,int width,int height,SimProjection view,const
     }
     Scene scene={.image=im,.view=view};
     worktable(&scene,s,samples);
-    scene.wood=1;
-    stock(&scene,s);
-    scene.wood=0;
+    stock(&scene,s,samples);
     for(int i=0;i<s->clamp_count;i++){
         SimClamp c=s->clamps[i];
         uint32_t rgb=s->collision==i+1?COLOR(251,74,78):COLOR(247,176,64);
