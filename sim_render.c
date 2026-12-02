@@ -77,16 +77,57 @@ static void sides(Scene *s,Rect r,double low,double high,uint32_t rgb){
     quad(s,V(X,Y,low),V(x,Y,low),V(x,Y,high),V(X,Y,high),rgb);
     quad(s,V(x,Y,low),V(x,y,low),V(x,y,high),V(x,Y,high),rgb);
 }
+/* Draw a screen-space line with world-space depth, so stock can hide the tool tip. */
+static void line(Scene *scene,Vertex a,Vertex b,double radius,uint32_t color){
+    SimImage *im=scene->image;
+    a=project(scene->view,a);b=project(scene->view,b);
+    double dx=b.x-a.x,dy=b.y-a.y,length2=dx*dx+dy*dy;
+    int x0=(int)max(0,floor(min(a.x,b.x)-radius)),x1=(int)min(im->width-1,ceil(max(a.x,b.x)+radius));
+    int y0=(int)max(0,floor(min(a.y,b.y)-radius)),y1=(int)min(im->height-1,ceil(max(a.y,b.y)+radius));
+    for(int y=y0;y<=y1;y++){
+        int start=x0,end=x1;
+        if(fabs(dy)>1e-9){
+            double t0=min(1,max(0,(y+.5-radius-a.y)/dy));
+            double t1=min(1,max(0,(y+.5+radius-a.y)/dy));
+            double u=a.x+t0*dx,v=a.x+t1*dx;
+            start=(int)max(x0,floor(min(u,v)-radius));
+            end=(int)min(x1,ceil(max(u,v)+radius));
+        }
+        for(int x=start;x<=end;x++){
+            double px=x+.5-a.x,py=y+.5-a.y;
+            double t=length2>0?min(1,max(0,(px*dx+py*dy)/length2)):0;
+            double u=px-t*dx,v=py-t*dy;
+            size_t index=(size_t)y*im->width+x;
+            double z=a.z+(b.z-a.z)*t;
+            if(u*u+v*v<=radius*radius && z+1e-5>=im->depth[index]){
+                im->depth[index]=(float)z;im->pixels[index]=color;
+            }
+        }
+    }
+}
+static void worktable(Scene *scene,const CamSim *s,double pixel){
+    double span=max(s->width,s->height);
+    double grid=pow(10,ceil(log10(span/16)));
+    double apron=grid*4, z=-s->stock-.2;
+    plane(scene,-apron,-apron,s->width+apron,s->height+apron,z,COLOR(33,46,60));
+    uint32_t minor=COLOR(48,63,78),major=COLOR(62,78,94);
+    for(int i=-4;i<=(int)ceil(s->width/grid)+4;i++)
+        line(scene,V(i*grid,-apron,z),V(i*grid,s->height+apron,z),pixel*.46,i%5?minor:major);
+    for(int i=-4;i<=(int)ceil(s->height/grid)+4;i++)
+        line(scene,V(-apron,i*grid,z),V(s->width+apron,i*grid,z),pixel*.46,i%5?minor:major);
+    double inset=min(span*.012,grid*.45);
+    plane(scene,-inset,-inset,s->width+2*inset,s->height+2*inset,-s->stock-.1,COLOR(19,28,38));
+}
 static uint32_t surface_color(double depth,double stock){
     unsigned dark=(unsigned)min(78,max(0,-depth*78/stock));
-    return COLOR(194-dark,211-dark,222-dark);
+    return COLOR(229-dark,214-dark,182-dark);
 }
 static double z_at(const CamSim *s,int x,int y){
     return -s->stock*s->surface[(size_t)y*s->cols+x]/255.0;
 }
 static void stock(Scene *scene,const CamSim *s){
-    const uint32_t top=COLOR(194,211,222);
-    sides(scene,(Rect){0,0,s->width,s->height},-s->stock,0,COLOR(127,151,166));
+    const uint32_t top=COLOR(229,214,182);
+    sides(scene,(Rect){0,0,s->width,s->height},-s->stock,0,COLOR(165,139,103));
     if(!s->dirty_min || s->first_dirty>s->last_dirty){
         plane(scene,0,0,s->width,s->height,0,top);return;
     }
@@ -113,7 +154,7 @@ static void stock(Scene *scene,const CamSim *s){
             if(za==zb && za==zc && za==zd){
                 int stop=x+1;
                 while(stop<=hi && z_at(s,stop+1,y)==za && z_at(s,stop+1,y+1)==za)stop++;
-                plane(scene,x0,a,(stop+.5)*p,b,za,za<=-s->stock?COLOR(43,55,69):surface_color(za,s->stock));
+                plane(scene,x0,a,(stop+.5)*p,b,za,za<=-s->stock?COLOR(37,42,46):surface_color(za,s->stock));
                 x=stop;continue;
             }
             /* Interpolated triangles give continuous kerf walls and retain the actual depth. */
@@ -126,22 +167,35 @@ static void stock(Scene *scene,const CamSim *s){
         }
     }
 }
-static void cutter(Scene *scene,const CamSim *s){
+static void cylinder(Scene *scene,CamMove m,double low,double high,double radius,uint32_t color){
+    const int segments=40;
+    Vertex a=V(m.x+radius,m.y,low);
+    for(int i=1;i<=segments;i++){
+        double t=i*6.283185307179586/segments;
+        Vertex b=V(m.x+radius*cos(t),m.y+radius*sin(t),low);
+        Vertex A=V(a.x,a.y,high),B=V(b.x,b.y,high);
+        quad(scene,a,b,B,A,color);
+        triangle(scene,V(m.x,m.y,high),A,B,color);
+        a=b;
+    }
+}
+static void cutter(Scene *scene,const CamSim *s,double pixel){
     CamMove m=s->current;
     double head=m.z+s->tool_length;
-    uint32_t metal=s->collision?COLOR(255,85,83):COLOR(100,222,245);
-    Vertex a=V(m.x+s->radius,m.y,m.z);
+    uint32_t metal=s->collision?COLOR(244,83,76):COLOR(84,225,237);
+    cylinder(scene,m,m.z,head,s->radius,metal);
+    double radius=5*pixel/scene->view.scale;
+    uint32_t ring=s->collision?COLOR(255,129,120):COLOR(105,241,247);
+    Vertex a=V(m.x+radius,m.y,head);
     for(int i=1;i<=32;i++){
         double t=i*6.283185307179586/32;
-        Vertex b=V(m.x+s->radius*cos(t),m.y+s->radius*sin(t),m.z);
-        Vertex A=V(a.x,a.y,head),B=V(b.x,b.y,head);
-        quad(scene,a,b,B,A,metal);
-        triangle(scene,V(m.x,m.y,head),A,B,metal);
+        Vertex b=V(m.x+radius*cos(t),m.y+radius*sin(t),head);
+        line(scene,a,b,pixel*.7,ring);
         a=b;
     }
 }
 void sim_image_free(SimImage *im){free(im->pixels);free(im->depth);*im=(SimImage){0};}
-int sim_render(SimImage *im,int width,int height,SimProjection view,const CamSim *s){
+int sim_render_scaled(SimImage *im,int width,int height,SimProjection view,const CamSim *s,int samples){
     if(width<1||height<1||width>12000||height>12000)return 0;
     size_t size=(size_t)width*height;
     if(size>im->capacity){
@@ -151,8 +205,15 @@ int sim_render(SimImage *im,int width,int height,SimProjection view,const CamSim
         im->capacity=size;
     }
     im->width=width;im->height=height;
-    for(size_t i=0;i<size;i++){im->pixels[i]=COLOR(24,33,45);im->depth[i]=-1e20f;}
+    for(int y=0;y<height;y++){
+        int tone=14+12*(height-1-y)/height;
+        uint32_t background=COLOR(tone,tone+9,tone+19);
+        for(int x=0;x<width;x++){
+            size_t i=(size_t)y*width+x;im->pixels[i]=background;im->depth[i]=-1e20f;
+        }
+    }
     Scene scene={im,view};
+    worktable(&scene,s,samples);
     stock(&scene,s);
     for(int i=0;i<s->clamp_count;i++){
         SimClamp c=s->clamps[i];
@@ -161,6 +222,25 @@ int sim_render(SimImage *im,int width,int height,SimProjection view,const CamSim
         sides(&scene,r,0,c.height,rgb);
         plane(&scene,r.x,r.y,r.x+r.w,r.y+r.h,c.height,rgb);
     }
-    cutter(&scene,s);
+    cutter(&scene,s,samples);
     return 1;
+}
+
+int sim_render(SimImage *im,int width,int height,SimProjection view,const CamSim *s){
+    return sim_render_scaled(im,width,height,view,s,1);
+}
+
+/* Resolve supersampling explicitly so playback and still frames use the same filter. */
+void sim_resolve_2x(SimImage *im){
+    int stride=im->width;
+    int width=stride/2,height=im->height/2;
+    for(int y=0;y<height;y++)for(int x=0;x<width;x++){
+        size_t src=(size_t)(2*y)*stride+2*x;
+        uint32_t a=im->pixels[src],b=im->pixels[src+1];
+        uint32_t c=im->pixels[src+stride],d=im->pixels[src+stride+1];
+        unsigned r=((a>>16)+(b>>16)+(c>>16)+(d>>16)+2)/4;
+        unsigned g=(((a>>8)&255)+((b>>8)&255)+((c>>8)&255)+((d>>8)&255)+2)/4;
+        unsigned blue=((a&255)+(b&255)+(c&255)+(d&255)+2)/4;
+        im->pixels[(size_t)y*width+x]=COLOR(r,g,blue);
+    }
 }

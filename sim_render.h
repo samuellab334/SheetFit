@@ -12,4 +12,6 @@ typedef struct {
 } SimImage;
 void sim_image_free(SimImage *);
 int sim_render(SimImage *,int,int,SimProjection,const CamSim *);
+int sim_render_scaled(SimImage *,int,int,SimProjection,const CamSim *,int samples);
+void sim_resolve_2x(SimImage *);
 #endif

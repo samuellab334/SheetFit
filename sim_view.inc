@@ -10,8 +10,6 @@ typedef struct {
 
 extern int StretchDIBits(H,int,int,int,int,int,int,int,int,const void *,
                          const SimBitmapHeader *,UINT,DWORD);
-extern int SetStretchBltMode(H,int);
-extern BOOL SetBrushOrgEx(H,int,int,XY *);
 extern BOOL Polygon(H,const XY *,int);
 
 static SimProjection projection(Box area){
@@ -31,20 +29,16 @@ static Point top_point(Box area,XY p){
 }
 static void draw_sim(H dc,Box area){
     if(area.r<40 || area.b<36)return;
-    int factor=!dragging && !sim_playing && (double)area.r*area.b<=1200000 ? 2 : 1;
+    int factor=(double)area.r*area.b<=1200000 ? 2 : 1;
     int width=area.r*factor,height=area.b*factor;
     SimProjection v=projection(area);
     v.scale*=factor;v.x*=factor;v.y*=factor;
-    if(!sim_render(&sim_image,width,height,v,&simulation)){
+    if(!sim_render_scaled(&sim_image,width,height,v,&simulation,factor)){
         fill(dc,area,RGB(24,33,45));return;
     }
-    SimBitmapHeader header={.size=sizeof(header),.width=width,.height=-height,.planes=1,.bits=32};
-    int old_mode=SetStretchBltMode(dc,4); /* HALFTONE */
-    XY old_origin;
-    BOOL saved_origin=SetBrushOrgEx(dc,0,0,&old_origin);
-    StretchDIBits(dc,0,0,area.r,area.b,0,0,width,height,sim_image.pixels,&header,0,0x00cc0020u);
-    if(old_mode)SetStretchBltMode(dc,old_mode);
-    if(saved_origin)SetBrushOrgEx(dc,old_origin.x,old_origin.y,NULL);
+    if(factor==2)sim_resolve_2x(&sim_image);
+    SimBitmapHeader header={.size=sizeof(header),.width=area.r,.height=-area.b,.planes=1,.bits=32};
+    StretchDIBits(dc,0,0,area.r,area.b,0,0,area.r,area.b,sim_image.pixels,&header,0,0x00cc0020u);
 
     if(clamp_drag){
         H line=CreatePen(0,1,RGB(255,230,160));
