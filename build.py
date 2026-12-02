@@ -6,18 +6,20 @@ import struct
 import subprocess
 import sys
 
+from icon_resource import attach_icon
+
 ROOT = Path(__file__).resolve().parent
 PROJECT = ROOT.parent if ROOT.name == "src" else ROOT
 WORK = PROJECT / "build"
 WORK.mkdir(exist_ok=True)
-DEST = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else PROJECT / "SheetFit_Router.exe"
+DEST = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else PROJECT / "SheetFit.exe"
 
 LIBRARIES = {
     "COMCTL32.dll": "InitCommonControlsEx",
     "KERNEL32.dll": "CreateThread WaitForSingleObject GetTickCount GetModuleHandleW ExitProcess CreateFileW CloseHandle MoveFileExW WriteFile ReadFile PeekNamedPipe Sleep GetModuleFileNameW GetSystemDirectoryW GetCurrentProcessId CreateProcessW",
     "USER32.dll": """CreatePopupMenu AppendMenuW DestroyMenu TrackPopupMenu GetWindowRect DrawFocusRect DrawTextW GetFocus ScreenToClient SetCapture SetFocus ReleaseCapture SetTimer KillTimer RegisterClassExW CreateWindowExW DefWindowProcW ShowWindow
         UpdateWindow GetMessageW TranslateMessage DispatchMessageW PostQuitMessage
-        LoadCursorW SendMessageW SetWindowTextW GetWindowTextW EnableWindow MoveWindow
+        LoadCursorW LoadIconW SendMessageW SetWindowTextW GetWindowTextW EnableWindow MoveWindow
         InvalidateRect GetClientRect BeginPaint EndPaint FillRect MessageBoxW""",
     "GDI32.dll": """CreateFontW SetBkColor SetTextColor SetBkMode GetStockObject CreateSolidBrush CreatePen SelectObject DeleteObject
         MoveToEx LineTo Polygon StretchDIBits SetStretchBltMode SetBrushOrgEx""",
@@ -117,4 +119,4 @@ for index,(dll,names) in enumerate(by_dll.items()):
 write("II",optional+112+8,rva+desc-raw,20*(len(by_dll)+1))
 write("II",optional+112+8*12,rva,iat_size)
 write("I",optional+64,0)
-DEST.write_bytes(image)
+DEST.write_bytes(attach_icon(image, (ROOT / "SheetFit.ico").read_bytes()))

@@ -2,11 +2,11 @@
 
 SheetFit is a Windows x64 desktop application for DXF nesting, NC generation, and toolpath simulation.
 
-Download `SheetFit_Router.exe` from GitHub Releases and keep it in a folder you can write to. Starting with 1.32, SheetFit checks this repository's latest stable release at startup. It downloads a newer build in the background, verifies the SHA-256 digest supplied by GitHub, and replaces the existing executable after SheetFit closes. Open it again to use the new version.
+Download `SheetFit.exe` from GitHub Releases and keep it in a folder you can write to. Starting with 1.32, SheetFit checks this repository's latest stable release at startup. It downloads a newer build in the background, verifies the SHA-256 digest supplied by GitHub, and replaces the existing executable after SheetFit closes. Open it again to use the new version.
 
 ## Build and release
 
-On x86-64 Linux or WSL with Python 3, GCC, and GNU binutils with the i386pep target, run `python3 build.py`. For a release, update `SHEETFIT_VERSION` in `update.h`, then publish a stable GitHub release tagged with `v` followed by the version (for example, `v1.32`). Attach the built executable as `SheetFit_Router.exe`.
+On x86-64 Linux or WSL with Python 3, GCC, and GNU binutils with the i386pep target, run `python3 build.py`. For a release, update `SHEETFIT_VERSION` in `update.h`, then publish a stable GitHub release tagged with `v` followed by the version (for example, `v1.32`). Attach the built executable as `SheetFit.exe`.
 
 ## MultiCam test mode
 

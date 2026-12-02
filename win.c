@@ -49,6 +49,7 @@ extern BOOL TranslateMessage(const Msg *);
 extern LP DispatchMessageW(const Msg *);
 extern void PostQuitMessage(int);
 extern H LoadCursorW(H,const W *);
+extern H LoadIconW(H,const W *);
 extern LP SendMessageW(H,UINT,WP,LP);
 extern BOOL SetWindowTextW(H,const W *);
 extern int GetWindowTextW(H,W *,int);
@@ -90,7 +91,7 @@ enum { WM_DESTROY=2, WM_SIZE=5, WM_PAINT=15, WM_GETMINMAXINFO=36,
 #define EDGE 0x00000200u
 #define RGB(r,g,b) ((DWORD)((r)|((g)<<8)|((b)<<16)))
 #define PATHSIZE 32768
-static const W *title=u"SheetFit Router " SHEETFIT_VERSION u" CAM Simulation";
+static const W *title=U("SheetFit");
 static H instance,mainwin,view,font,heading,brand,status,page_label,controls[SIM_AMC_TEST+1];
 static H paper_brush,field_brush;
 static const DWORD ink=RGB(24,42,57),muted=RGB(78,101,119),paper=RGB(255,255,255);
@@ -1009,7 +1010,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
     return DefWindowProcW(hwnd,msg,w,l);
 }
 static void build_ui(void){
-    H name=control(U("STATIC"),U("SheetFit Router"),0,20,18,322,35,0,0);
+    H name=control(U("STATIC"),U("SheetFit"),0,20,18,322,35,0,0);
     SendMessageW(name,48,(WP)brand,1);
     SendMessageW(label(U("DXF parts"),20,75,170),48,(WP)heading,1);
     button(U("Add DXFs..."),ADD,217,69,125);
@@ -1072,6 +1073,7 @@ void entry(void){
     WindowClass klass={0};
     klass.size=sizeof(klass);klass.proc=main_proc;klass.instance=instance;
     klass.cursor=LoadCursorW(NULL,(const W *)32512);klass.background=paper_brush;
+    klass.icon=LoadIconW(instance,(const W *)101);
     klass.name=U("RouterNestWindow");
     if(!RegisterClassExW(&klass))ExitProcess(1);
     klass.style=8;klass.name=U("RouterNestPreview");klass.proc=view_proc;klass.background=NULL;

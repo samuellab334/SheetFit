@@ -3,13 +3,15 @@ function Find-SheetFitUpdate($Release, [version]$CurrentVersion) {
         $Release.tag_name -cnotmatch '^v[0-9]{1,5}\.[0-9]{1,5}(\.[0-9]{1,5})?$') { return }
     $tag = $Release.tag_name
     if ([version]$tag.Substring(1) -le $CurrentVersion) { return }
-    $url = "https://github.com/samuellab334/SheetFit/releases/download/$tag/SheetFit_Router.exe"
-    $assets = @($Release.assets | Where-Object {
-        $_.name -ceq 'SheetFit_Router.exe' -and $_.state -ceq 'uploaded' -and
-        $_.browser_download_url -ceq $url -and $_.digest -match '^sha256:[0-9a-f]{64}$' -and
-        $_.size -ge 4096 -and $_.size -le 16777216
-    })
-    if ($assets.Count -eq 1) { return $assets[0] }
+    foreach ($name in @('SheetFit.exe', 'SheetFit_Router.exe')) {
+        $url = "https://github.com/samuellab334/SheetFit/releases/download/$tag/$name"
+        $assets = @($Release.assets | Where-Object {
+            $_.name -ceq $name -and $_.state -ceq 'uploaded' -and
+            $_.browser_download_url -ceq $url -and $_.digest -match '^sha256:[0-9a-f]{64}$' -and
+            $_.size -ge 4096 -and $_.size -le 16777216
+        })
+        if ($assets.Count -eq 1) { return $assets[0] }
+    }
 }
 
 function Install-SheetFitUpdate($Target, $Stage, $Backup, $Asset, $OriginalHash) {
