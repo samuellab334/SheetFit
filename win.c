@@ -1,0 +1,1089 @@
+#include "nest.h"
+#include "nc_check.h"
+#include "cam.h"
+#include "sim.h"
+#include "offline_send.h"
+#include "update.h"
+#include "sim_render.h"
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#define snprintf _snprintf
+extern int _snprintf(char *,size_t,const char *,...);
+
+typedef uint16_t W;
+#define U(s) ((const W *)u##s)
+typedef void *H;
+typedef uintptr_t WP;
+typedef intptr_t LP;
+typedef unsigned UINT;
+typedef uint32_t DWORD;
+typedef int BOOL;
+typedef struct {int x,y;} XY;
+typedef struct {int l,t,r,b;} Box;
+typedef struct {H window; UINT message;WP w;LP l;DWORD time;XY pt;DWORD private_;} Msg;
+typedef struct {H dc;BOOL erase;Box area;BOOL restore,update;char reserved[32];} Paint;
+typedef struct {
+    UINT size;H owner,instance;const W *filter;W *custom;DWORD customMax,filterIndex;W *file;
+    DWORD fileMax;W *fileTitle;DWORD titleMax;const W *dir,*title;DWORD flags;
+    uint16_t offset,extension;const W *defaultExt;LP customData;H hook;const W *template_;
+    H reserved;DWORD reservedInt,flagsEx;
+} FileDialog;
+typedef LP (*WindowProc)(H,UINT,WP,LP);
+typedef struct {
+    UINT size,style;WindowProc proc;int clsExtra,winExtra;H instance,icon,cursor,background;
+    const W *menu,*name;H smallIcon;
+} WindowClass;
+typedef struct {XY reserved,maxSize,maxPosition,minTrack,maxTrack;} MinMax;
+
+extern H GetModuleHandleW(const W *);
+extern void ExitProcess(UINT);
+extern unsigned short RegisterClassExW(const WindowClass *);
+extern H CreateWindowExW(DWORD,const W *,const W *,DWORD,int,int,int,int,H,H,H,void *);
+extern LP DefWindowProcW(H,UINT,WP,LP);
+extern BOOL ShowWindow(H,int);
+extern BOOL UpdateWindow(H);
+extern BOOL GetMessageW(Msg *,H,UINT,UINT);
+extern BOOL TranslateMessage(const Msg *);
+extern LP DispatchMessageW(const Msg *);
+extern void PostQuitMessage(int);
+extern H LoadCursorW(H,const W *);
+extern LP SendMessageW(H,UINT,WP,LP);
+extern BOOL SetWindowTextW(H,const W *);
+extern int GetWindowTextW(H,W *,int);
+extern BOOL EnableWindow(H,BOOL);
+extern BOOL MoveWindow(H,int,int,int,int,BOOL);
+extern BOOL InvalidateRect(H,const Box *,BOOL);
+extern BOOL GetClientRect(H,Box *);
+extern H BeginPaint(H,Paint *);
+extern BOOL EndPaint(H,const Paint *);
+extern int FillRect(H,const Box *,H);
+extern int MessageBoxW(H,const W *,const W *,UINT);
+extern BOOL GetOpenFileNameW(FileDialog *);
+extern BOOL GetSaveFileNameW(FileDialog *);
+extern DWORD CommDlgExtendedError(void);
+extern void DragAcceptFiles(H,BOOL);
+extern UINT DragQueryFileW(H,UINT,W *,UINT);
+extern void DragFinish(H);
+extern H GetStockObject(int);
+extern H CreateSolidBrush(DWORD);
+extern H CreatePen(int,int,DWORD);
+extern H SelectObject(H,H);
+extern BOOL DeleteObject(H);
+extern BOOL MoveToEx(H,int,int,XY *);
+extern BOOL LineTo(H,int,int);
+extern FILE *_wfopen(const W *,const W *);
+extern int _wremove(const W *);
+
+enum { ADD=100, PARTS, QTY, APPLY, REMOVE_PART, WIDTH, HEIGHT, MARGIN, GAP,
+       ROTATE, LEGACY, SHEETS,
+       RUN, PREV, NEXT, STOCK, SAVE, CHECK_NC, CAM_STOCK, CAM_THROUGH, CAM_TOOL,
+       CAM_STEP, CAM_PREVIEW, CAM_SAVE, SIM_OPEN, SIM_PLAY, SIM_RESTART, SIM_SPEED,
+       SIM_VIEW, SIM_CLAMP, SIM_HEIGHT, SIM_CLEAR, SIM_SEND_OFFLINE, SIM_AMC_TEST };
+enum { WM_DESTROY=2, WM_SIZE=5, WM_PAINT=15, WM_GETMINMAXINFO=36,
+       WM_COMMAND=273, WM_DROPFILES=563, LB_ADDSTRING=384, LB_SETCURSEL=390,
+       LB_GETCURSEL=392, LB_RESETCONTENT=388, EM_SETLIMITTEXT=197,
+       BM_GETCHECK=240, BM_SETCHECK=241 };
+#define VISIBLE 0x50000000u
+#define TAB 0x00010000u
+#define EDGE 0x00000200u
+#define RGB(r,g,b) ((DWORD)((r)|((g)<<8)|((b)<<16)))
+#define PATHSIZE 32768
+static const W *title=u"SheetFit Router " SHEETFIT_VERSION u" CAM Simulation";
+static H instance,mainwin,view,font,heading,brand,status,page_label,controls[SIM_AMC_TEST+1];
+static H paper_brush,field_brush;
+static const DWORD ink=RGB(24,42,57),muted=RGB(78,101,119),paper=RGB(255,255,255);
+static const DWORD field=RGB(241,246,249),accent=RGB(0,101,96);
+extern H CreateFontW(int,int,int,int,int,DWORD,DWORD,DWORD,DWORD,DWORD,DWORD,DWORD,DWORD,const W *);
+extern H GetFocus(void);
+static Part parts[MAX_PARTS];
+static W paths[MAX_PARTS][260], path[PATHSIZE];
+static int part_count,sheet,valid,show_sheet;
+static Settings setup;
+static Nest nest;
+static CamPlan cam;
+static CamSettings cam_settings;
+static int cam_sheet=-1;
+static CamSim simulation;
+static SimImage sim_image;
+static int sim_visible,sim_top,sim_playing,clamp_mode,clamp_drag,sim_speed=74,orbit_drag,zoom_drag;
+static double sim_yaw=-.42,sim_elevation=.65;
+static XY clamp_start,clamp_end;
+static H clamp_label,speed_label,camera_label;
+static DWORD sim_tick;
+extern DWORD GetTickCount(void);
+static void position(int width,int height);
+static void simulation_controls(void);
+static void close_simulation(void);
+static H worker,bar;
+static Nest filled;
+static int filling,stock_import,extras,stock_selected[MAX_PARTS],required_count;
+extern H CreatePopupMenu(void);
+extern BOOL AppendMenuW(H,UINT,WP,const W *);
+extern BOOL DestroyMenu(H);
+extern int TrackPopupMenu(H,UINT,int,int,int,H,const Box *);
+extern BOOL GetWindowRect(H,Box *);
+static int percent,last_percent,failed_part;
+static const char *job_error;
+extern H CreateThread(void *,size_t,DWORD (*)(void *),void *,DWORD,DWORD *);
+extern DWORD WaitForSingleObject(H,DWORD);
+extern BOOL CloseHandle(H);
+extern WP SetTimer(H,WP,UINT,void *);
+extern BOOL KillTimer(H,WP);
+extern BOOL InitCommonControlsEx(const DWORD *);
+static void progress(int value){__atomic_store_n(&percent,value,__ATOMIC_RELEASE);}
+static DWORD calculate(void *unused){
+    (void)unused;
+    if(filling){filled=nest;job_error=fill_stock(parts,stock_selected,&setup,&filled,sheet);return 0;}
+    job_error=pack(parts,part_count,&setup,&nest,&failed_part);
+    return 0;
+}
+
+static size_t length(const W *s){size_t n=0;while(s[n])n++;return n;}
+static void copy(W *out,const W *s,size_t capacity){
+    size_t n=length(s);
+    if(n>=capacity)n=capacity-1;
+    memcpy(out,s,n*sizeof(W));out[n]=0;
+}
+static void append(W *out,const W *s,size_t capacity){
+    size_t n=length(out);
+    if(n<capacity)copy(out+n,s,capacity-n);
+}
+static void ascii(W *out,const char *s,size_t capacity){
+    size_t n=0;
+    while(s[n] && n+1<capacity){out[n]=(unsigned char)s[n];n++;}
+    out[n]=0;
+}
+static void message(const char *s,int error){
+    W wide[512];ascii(wide,s,512);
+    SetWindowTextW(status,wide);
+    if(error)MessageBoxW(mainwin,wide,title,0x30);
+}
+static void part_error(const W *file,const char *error){
+    W wide[512],reason[256];
+    ascii(reason,error,256);
+    copy(wide,file,512);append(wide,U("\r\n"),512);append(wide,reason,512);
+    SetWindowTextW(status,reason);
+    MessageBoxW(mainwin,wide,title,0x30);
+}
+static H control(const W *cls,const W *s,int id,int x,int y,int w,int h,DWORD style,DWORD ex){
+    H win=CreateWindowExW(ex,cls,s,VISIBLE|style,x,y,w,h,mainwin,(H)(intptr_t)id,instance,NULL);
+    if(id)controls[id]=win;
+    SendMessageW(win,48,(WP)font,1);
+    return win;
+}
+static H label(const W *s,int x,int y,int w){
+    return control(U("STATIC"),s,0,x,y,w,20,0,0);
+}
+static void button(const W *s,int id,int x,int y,int w){
+    control(U("BUTTON"),s,id,x,y,w,28,TAB|0x0bu,0);
+}
+static void edit(const W *s,int id,int x,int y,int w){
+    H e=control(U("EDIT"),s,id,x,y,w,25,TAB|0x80u,0);
+    SendMessageW(e,EM_SETLIMITTEXT,18,0);
+    SendMessageW(e,0xd3,3,8|(6<<16));
+}
+static void check(const W *s,int id,int x,int y,int w,int checked){
+    H c=control(U("BUTTON"),s,id,x,y,w,23,TAB|3u,0);
+    SendMessageW(c,BM_SETCHECK,(WP)checked,0);
+}
+static int selected(void){return (int)SendMessageW(controls[PARTS],LB_GETCURSEL,0,0);}
+static int input(int id,double *value){
+    W w[24];char s[24],*end;
+    int n=GetWindowTextW(controls[id],w,24);
+    if(n<=0)return 0;
+    for(int i=0;i<n;i++){if(w[i]>127)return 0;s[i]=(char)w[i];}
+    s[n]=0;
+    *value=strtod(s,&end);
+    return end!=s && !*end && isfinite(*value) && *value>=0 && *value<=100000;
+}
+static void synchronize(void){
+    char s[128];W w[128];
+    int i=selected();
+    if(i>=0 && i<part_count){snprintf(s,sizeof(s),"%d",parts[i].qty);ascii(w,s,128);}
+    else w[0]=0;
+    SetWindowTextW(controls[QTY],w);
+    EnableWindow(controls[QTY],i>=0);
+    EnableWindow(controls[APPLY],i>=0);
+    EnableWindow(controls[REMOVE_PART],i>=0);
+}
+static void part_list(int select){
+    SendMessageW(controls[PARTS],LB_RESETCONTENT,0,0);
+    for(int i=0;i<part_count;i++){
+        char suffix[96];W text[360],w[96];
+        snprintf(suffix,sizeof(suffix),"   x%d   [%.1f x %.1f]",parts[i].qty,parts[i].box.w,parts[i].box.h);
+        ascii(w,suffix,96);
+        copy(text,paths[i],360);append(text,w,360);
+        SendMessageW(controls[PARTS],LB_ADDSTRING,0,(LP)text);
+    }
+    SendMessageW(controls[PARTS],LB_SETCURSEL,(WP)select,0);
+    synchronize();
+}
+static double zoom=1,pan_x,pan_y;
+static XY drag_from;
+static int dragging;
+static void reset_camera(void){zoom=1;pan_x=pan_y=0;}
+static void update_preview(void){
+    reset_camera();
+    char s[120];W w[120];
+    if(valid && show_sheet){
+        int count=0;
+        
+        for(int i=0;i<nest.count;i++)if(nest.placed[i].sheet==sheet){
+            count++;
+        }
+        Rect used=nest_bounds(&nest,sheet);
+        snprintf(s,sizeof(s),"Sheet %d/%d | %d parts | Used box %.0f x %.0f mm",
+                 sheet+1,nest.sheets,count,used.w,used.h);
+    }else {
+        int part=selected();
+        if(part>=0 && part<part_count)
+            snprintf(s,sizeof(s),"Part preview   |   %.2f x %.2f mm",parts[part].box.w,parts[part].box.h);
+        else strcpy(s,"Drop DXFs here to preview parts");
+    }
+    ascii(w,s,120);SetWindowTextW(page_label,w);
+    if(sim_visible && (!valid || !show_sheet || cam_sheet!=sheet))close_simulation();
+    EnableWindow(controls[SIM_OPEN],valid && show_sheet && cam_sheet==sheet);
+    EnableWindow(controls[CAM_PREVIEW],valid && show_sheet);
+    EnableWindow(controls[CAM_SAVE],valid && show_sheet && cam_sheet==sheet);
+    EnableWindow(controls[SAVE],valid && show_sheet);EnableWindow(controls[STOCK],valid && show_sheet);
+    EnableWindow(controls[PREV],valid && show_sheet && sheet>0);
+    EnableWindow(controls[NEXT],valid && show_sheet && sheet+1<nest.sheets);
+    InvalidateRect(view,NULL,1);
+}
+static void clear_cam(void){close_simulation();sim_free(&simulation);cam_free(&cam);cam_sheet=-1;}
+static void dirty(void){clear_cam();valid=show_sheet=0;SendMessageW(controls[SHEETS],LB_RESETCONTENT,0,0);update_preview();}
+static const W *basename(const W *filename){
+    const W *name=filename;
+    for(const W *p=filename;*p;p++)if(*p=='\\' || *p=='/')name=p+1;
+    return name;
+}
+static void add_file(const W *filename){
+    const W *name=basename(filename);
+    if(part_count+extras==MAX_PARTS){message("Limit of 100 part files per job.",1);return;}
+    FILE *f=_wfopen(filename,U("rb"));
+    if(!f){part_error(name,"Could not open file.");return;}
+    Part part;
+    const char *error=load_dxf(f,&part);
+    fclose(f);
+    if(error){part_error(name,error);return;}
+    if(stock_import){
+        int id=MAX_PARTS-1-extras++;
+        parts[id]=part;copy(paths[id],name,260);stock_selected[id]=1;return;
+    }
+    parts[part_count]=part;
+    copy(paths[part_count],name,260);
+    part_count++;
+    part_list(part_count-1);
+    dirty();
+    message("DXF added. Set its quantity or run the nest.",0);
+}
+static void open_file(void){
+    path[0]=path[1]=0;
+    FileDialog d={0};
+    d.size=sizeof(d);d.owner=mainwin;d.filter=U("DXF drawing\0*.dxf\0All files\0*.*\0");
+    d.file=path;d.fileMax=PATHSIZE;d.flags=0x00081808 | 0x200;
+    if(GetOpenFileNameW(&d)){
+        size_t dirlen=length(path);
+        if(d.offset<=dirlen){add_file(path);return;}
+        static W full[PATHSIZE];
+        for(const W *name=path+dirlen+1;*name;name+=length(name)+1){
+            if(dirlen+length(name)+2>PATHSIZE){part_error(name,"Path too long.");continue;}
+            copy(full,path,PATHSIZE);append(full,U("\\"),PATHSIZE);
+            append(full,name,PATHSIZE);add_file(full);
+        }
+    }
+    else if(CommDlgExtendedError())message("Windows could not open the file picker.",1);
+}
+static void inspect_nc(void){
+    FileDialog dialog={0};
+    path[0]=0;
+    dialog.size=sizeof(dialog);dialog.owner=mainwin;
+    dialog.filter=U("MultiCam NC file\0*.cnc;*.nc\0All files\0*.*\0");
+    dialog.file=path;dialog.fileMax=PATHSIZE;dialog.flags=0x00081808;
+    dialog.title=U("Choose a Fusion NC file to check");
+    if(!GetOpenFileNameW(&dialog)){
+        if(CommDlgExtendedError())message("Windows could not open the file picker.",1);
+        return;
+    }
+    FILE *file=_wfopen(path,U("rb"));
+    if(!file){message("SheetFit could not open the NC file.",1);return;}
+    NcCheck result;
+    const char *error=check_multicam_nc(file,&result);
+    fclose(file);
+    char line[256];
+    if(error){
+        if(result.error_line)snprintf(line,sizeof(line),"Line %u. %s",result.error_line,error);
+        else snprintf(line,sizeof(line),"%s",error);
+        message(line,1);
+        return;
+    }
+    W report[1536], wide[256];
+    copy(report,U("Fusion NC check with Z0 at stock top\r\n\r\n"),1536);
+    if(result.has_clearance){
+        snprintf(line,sizeof(line),"First rapid Z  %+.3f mm\r\n",result.clearance);
+        ascii(wide,line,256);append(report,wide,1536);
+    }else append(report,U("No rapid Z clearance was found.\r\n"),1536);
+    snprintf(line,sizeof(line),"Lowest feed-move Z  %+.3f mm\r\n",result.deepest);
+    ascii(wide,line,256);append(report,wide,1536);
+    if(result.has_ramp){
+        snprintf(line,sizeof(line),"First ramp  %+.3f to %+.3f mm\r\n",
+                 result.ramp_start,result.ramp_end);
+        ascii(wide,line,256);append(report,wide,1536);
+    }
+    if(result.has_feed){
+        snprintf(line,sizeof(line),"Programmed feed words  %.1f to %.1f (check post feed units)\r\n",
+                 result.feed_min,result.feed_max);
+        ascii(wide,line,256);append(report,wide,1536);
+    }
+    append(report,U("\r\n"),1536);
+    if(result.rapid_below_top)append(report,U("Warning: A rapid move uses Z below stock top.\r\n"),1536);
+    if(result.xy_before_lift)append(report,U("Warning: XY motion comes before the first rapid Z.\r\n"),1536);
+    if(result.ramp_up)append(report,U("Review the upward XY/Z moves at or below stock top.\r\n"),1536);
+    if(result.machine_return)append(report,U("G98 machine return is outside this check.\r\n"),1536);
+    append(report,U("\r\nChecks the posted file only. ToolPath conversion and machine motion require separate verification."),1536);
+    MessageBoxW(mainwin,report,U("Check NC"),result.rapid_below_top || result.xy_before_lift ? 0x30 : 0x40);
+}
+static int apply_qty(void){
+    int i=selected();
+    if(i<0)return 1;
+    double qty;
+    if(!input(QTY,&qty) || qty<1 || qty>MAX_ITEMS || qty!=(int)qty){
+        message("Enter a whole quantity from 1 to 2,000.",1);return 0;
+    }
+    if(parts[i].qty!=(int)qty){
+        parts[i].qty=(int)qty;part_list(i);dirty();
+    }
+    return 1;
+}
+static void remove_part(void){
+    int i=selected();
+    if(i<0)return;
+    free_part(&parts[i]);
+    part_count--;
+    if(i<part_count){
+        memmove(&parts[i],&parts[i+1],(size_t)(part_count-i)*sizeof(Part));
+        memmove(&paths[i],&paths[i+1],(size_t)(part_count-i)*sizeof(paths[0]));
+    }
+    memset(stock_selected,0,sizeof(stock_selected));
+    part_list(part_count?(i<part_count?i:part_count-1):-1);
+    dirty();
+}
+static void start_worker(void){
+    setup.progress=progress;
+    progress(0);last_percent=-1;
+    if(sim_visible)close_simulation();
+    if(!SetTimer(mainwin,1,65,NULL)){message("Could not start nesting progress updates.",1);return;}
+    worker=CreateThread(NULL,2*1024*1024,calculate,NULL,0,NULL);
+    if(!worker){KillTimer(mainwin,1);message("Windows could not start the nesting task.",1);return;}
+    for(int id=ADD;id<=SIM_AMC_TEST;id++)EnableWindow(controls[id],0);
+    DragAcceptFiles(mainwin,0);
+    SendMessageW(bar,1026,0,0);ShowWindow(bar,5);
+    SetWindowTextW(controls[RUN],filling?U("Filling sheet..."):U("Nesting..."));
+    message(filling?"Placing extra stock parts on the selected sheet...":"Preparing part rotations...",0);
+}
+static void run(void){
+    if(!apply_qty())return;
+    if(!input(WIDTH,&setup.width) || !input(HEIGHT,&setup.height) ||
+       !input(MARGIN,&setup.margin) || !input(GAP,&setup.gap)){
+        message("Check all sheet and clearance fields. Use millimetres and a decimal point.",1);return;
+    }
+    setup.rotate=SendMessageW(controls[ROTATE],BM_GETCHECK,0,0)==1;
+    dirty();
+    filling=0;start_worker();
+}
+static void choose_stock(void){
+    if(!valid || !show_sheet)return;
+    Box button_rect;
+    GetWindowRect(controls[STOCK],&button_rect);
+    for(;;){
+        H menu=CreatePopupMenu();
+        if(!menu)return;
+        int any=0,counts[MAX_PARTS]={0};
+        for(int j=required_count;j<nest.count;j++)if(nest.placed[j].sheet==sheet)counts[nest.placed[j].part]++;
+        for(int i=0;i<MAX_PARTS;i++)if(i<part_count || i>=MAX_PARTS-extras){
+            W caption[340];copy(caption,paths[i],340);
+            if(counts[i]){
+                char buf[64];W suffix[64];snprintf(buf,64,"    (+%d stock)",counts[i]);
+                ascii(suffix,buf,64);append(caption,suffix,340);
+            }
+            AppendMenuW(menu,stock_selected[i]?8:0,1000+i,caption);any|=stock_selected[i];
+        }
+        AppendMenuW(menu,0x800,0,NULL);
+        AppendMenuW(menu,0,1,U("Import stock DXFs..."));
+        AppendMenuW(menu,any?0:1,2,U("Fill selected sheet"));
+        int cmd=TrackPopupMenu(menu,0x102,button_rect.l,button_rect.b,0,mainwin,NULL);
+        DestroyMenu(menu);
+        if(!cmd)return;
+        if(cmd>=1000 && cmd<1000+MAX_PARTS){stock_selected[cmd-1000]^=1;continue;}
+        if(cmd==1){stock_import=1;open_file();stock_import=0;continue;}
+        if(cmd==2){filling=1;start_worker();if(!worker)filling=0;return;}
+    }
+}
+static void finish_job(void){
+    KillTimer(mainwin,1);CloseHandle(worker);worker=NULL;
+    ShowWindow(bar,0);SetWindowTextW(controls[RUN],U("Run Nest"));
+    DragAcceptFiles(mainwin,1);
+    for(int id=ADD;id<=SIM_AMC_TEST;id++)EnableWindow(controls[id],1);
+    synchronize();
+    const char *err=job_error;
+    int bad=failed_part;
+    int was_fill=filling,added=0;
+    filling=0;
+    if(was_fill && err){update_preview();message(err,1);return;}
+    if(was_fill){clear_cam();added=filled.count-nest.count;nest=filled;}
+    if(err){
+        dirty();
+        if(bad>=0)part_error(paths[bad],err);else message(err,1);
+        return;
+    }
+    valid=show_sheet=1;if(!was_fill){sheet=0;required_count=nest.count;}
+    SendMessageW(controls[PARTS],LB_SETCURSEL,(WP)-1,0);synchronize();
+    SendMessageW(controls[SHEETS],LB_RESETCONTENT,0,0);
+    int quantities[MAX_ITEMS]={0},stock_qty[MAX_ITEMS]={0};
+    for(int i=required_count;i<nest.count;i++)stock_qty[nest.placed[i].sheet]++;
+    for(int i=0;i<nest.count;i++)quantities[nest.placed[i].sheet]++;
+    for(int i=0;i<nest.sheets;i++){
+        char row[80];W caption[80];
+        snprintf(row,sizeof(row),"Sheet %d    |    %d parts",i+1,quantities[i]);
+        if(stock_qty[i])snprintf(row,sizeof(row),"Sheet %d    |    %d job + %d stock",i+1,quantities[i]-stock_qty[i],stock_qty[i]);
+        ascii(caption,row,80);SendMessageW(controls[SHEETS],LB_ADDSTRING,0,(LP)caption);
+    }
+    SendMessageW(controls[SHEETS],LB_SETCURSEL,sheet,0);update_preview();
+    if(was_fill){char result[160];snprintf(result,sizeof(result),"Sheet %d: added %d stock parts.%s",sheet+1,added,nest.count==MAX_ITEMS?" Job limit of 2,000 placements reached.":"");message(result,0);return;}
+    message("Nest ready. Review the sheet and export its DXF.",0);
+}
+static void preview_cam(void){
+    if(!valid || !show_sheet)return;
+    clear_cam();
+    if(!input(CAM_STOCK,&cam_settings.stock) || !input(CAM_THROUGH,&cam_settings.breakthrough) ||
+       !input(CAM_TOOL,&cam_settings.diameter) || !input(CAM_STEP,&cam_settings.stepdown)){
+        update_preview();message("Enter CAM dimensions in millimetres.",1);return;
+    }
+    const char *error=cam_plan(parts,&nest,sheet,&setup,&cam_settings,&cam);
+    if(error){update_preview();message(error,1);return;}
+    cam_sheet=sheet;update_preview();
+    message(cam.border_intrusion?
+            "CAM preview. White = cutter path. Yellow = tabs. Cutter enters the nesting border.":
+            "CAM preview. White = cutter path. Yellow = tabs. Review before saving test NC.",0);
+}
+static void save_sheet(int cnc){
+    if(!valid)return;
+    if(cnc){
+        if(cam_sheet!=sheet || !show_sheet)return;
+        W review[850],ramp_review[120];
+        char ramp_text[120];
+        copy(review,U("Test NC for MultiCam ToolPath. XY zero is the sheet's lower-left corner and Z zero is stock top.\r\n"
+            "Holes under 50 mm use through-pocket clearing. Other profiles use tabs. Etch layers are omitted.\r\n"
+            "12000 RPM, 800 mm/min cutting, 150 mm/min Z feed, 15 mm clearance.\r\n"),850);
+        snprintf(ramp_text,sizeof(ramp_text),"Programmed ramp feed: %d mm/min. Actual MultiCam ramp speed is unverified.\r\n\r\n",
+                 CAM_RAMP_FEED_MM_MIN);
+        ascii(ramp_review,ramp_text,120);
+        append(review,ramp_review,850);
+        if(cam.border_intrusion)
+            append(review,U("The cutter enters the nesting border. Verify clearance from clamps.\r\n\r\n"),850);
+        if(simulation.collision)
+            append(review,U("Simulation stopped on a modeled clamp collision. Correct the setup before cutting.\r\n\r\n"),850);
+        append(review,U("Verify in ToolPath and dry-run clear of the sheet and clamps before cutting. Save the test file?"),850);
+        if(MessageBoxW(mainwin,review,U("Save CAM preview"),0x134)!=6)return;
+    }
+    char s[48];
+    snprintf(s,sizeof(s),cnc?"SF%03d.cnc":"Router_Sheet_%03d.dxf",sheet+1);
+    ascii(path,s,PATHSIZE);
+    FileDialog d={0};
+    d.size=sizeof(d);d.owner=mainwin;d.filter=cnc?U("MultiCam NC file\0*.cnc\0"):U("DXF drawing\0*.dxf\0");
+    d.file=path;d.fileMax=PATHSIZE;d.flags=0x0008080e;d.defaultExt=cnc?U("cnc"):U("dxf");
+    if(!GetSaveFileNameW(&d)){
+        if(CommDlgExtendedError())message("Windows could not open the save dialog.",1);
+        return;
+    }
+    // Prepare the whole drawing in an adjacent temporary file before replacing anything.
+    static W temp[PATHSIZE+4];
+    copy(temp,path,PATHSIZE+4);
+    append(temp,U(".tmp"),PATHSIZE+4);
+    extern H CreateFileW(const W *,DWORD,DWORD,void *,DWORD,DWORD,H);
+    extern BOOL CloseHandle(H);
+    extern BOOL MoveFileExW(const W *,const W *,DWORD);
+    H reservation=CreateFileW(temp,0x40000000u,0,NULL,1,0x80,NULL);
+    if(reservation==(H)(intptr_t)-1){message("Could not reserve a temporary export beside the chosen file.",1);return;}
+    CloseHandle(reservation);
+    FILE *f=_wfopen(temp,U("wb"));
+    if(!f){_wremove(temp);message("Could not open the temporary export.",1);return;}
+    int legacy=SendMessageW(controls[LEGACY],BM_GETCHECK,0,0)==1;
+    int ok=cnc?cam_write(f,&cam,&cam_settings):write_dxf(f,parts,&nest,sheet,legacy);
+    if(fclose(f)!=0)ok=0;
+    if(!ok || !MoveFileExW(temp,path,1|8)){
+        _wremove(temp);message("The export could not be saved. Check the destination and free space.",1);return;
+    }
+    message(cnc?"Test NC saved. Review it with Check NC and verify in ToolPath.":
+            "Sheet DXF saved. Only part geometry and its layers were exported.",0);
+}
+
+static double scale;
+static int left,bottom;
+static int px(double x){return left+(int)(x*scale+0.5);}
+static int py(double y){return bottom-(int)(y*scale+0.5);}
+static void fill(H dc,Box b,DWORD color){
+    H brush=CreateSolidBrush(color);
+    if(brush){FillRect(dc,&b,brush);DeleteObject(brush);}
+}
+static DWORD part_colour(int index){
+    double hue=2.39996323*index+2.7;
+    int r=(int)(173+82*cos(hue)),g=(int)(173+82*cos(hue-2.0944)),b=(int)(173+82*cos(hue+2.0944));
+    return RGB(r,g,b);
+}
+typedef struct {UINT type,id,item,action,state;H window,dc;Box r;WP data;} DrawItem;
+typedef struct {UINT type,id,item,width,height;WP data;} MeasureItem;
+extern DWORD GetSysColor(int);
+extern DWORD SetTextColor(H,DWORD);
+extern int SetBkMode(H,int);
+extern DWORD SetBkColor(H,DWORD);
+extern BOOL DrawFocusRect(H,const Box *);
+extern int DrawTextW(H,const W *,int,Box *,UINT);
+static void draw_part_row(const DrawItem *row){
+    int active=(row->state&1)!=0;
+    DWORD background=active?RGB(218,240,237):(row->item%2==0?field:paper);
+    fill(row->dc,row->r,background);
+    if(row->item!=UINT32_MAX){
+        int x=row->r.l+5,y=(row->r.t+row->r.b)/2-6;
+        if(row->id==PARTS && row->item<(UINT)part_count){
+            fill(row->dc,(Box){x,y,x+13,y+13},RGB(48,58,70));
+            fill(row->dc,(Box){x+1,y+1,x+12,y+12},part_colour((int)row->item));
+        }else if(active)fill(row->dc,(Box){x,y,x+3,y+13},accent);
+        W text[512];
+        LP n=SendMessageW(row->window,0x18a,row->item,0);
+        if(n>=0 && n<512 && SendMessageW(row->window,0x189,row->item,(LP)text)>=0){
+            Box bounds=row->r;bounds.l=x+19;
+            DWORD old=SetTextColor(row->dc,(row->state&4)?muted:ink);
+            int mode=SetBkMode(row->dc,1);
+            DrawTextW(row->dc,text,-1,&bounds,0x8024|0x800);
+            SetBkMode(row->dc,mode);SetTextColor(row->dc,old);
+        }
+    }
+    if(row->state&16)DrawFocusRect(row->dc,&row->r);
+}
+static void draw_action(const DrawItem *row){
+    int primary=row->id==RUN || row->id==SAVE;
+    int disabled=(row->state&4)!=0,pressed=(row->state&1)!=0;
+    DWORD bg=disabled?field:primary?(pressed?RGB(0,78,74):accent):
+        pressed?RGB(216,228,235):RGB(232,240,245);
+    fill(row->dc,row->r,bg);
+    Box r=row->r;
+    if(!primary || disabled)
+        fill(row->dc,(Box){r.l,r.b-1,r.r,r.b},RGB(206,221,230));
+    W text[96];
+    GetWindowTextW(row->window,text,96);
+    DWORD prior=SetTextColor(row->dc,disabled?muted:primary?paper:ink);
+    int mode=SetBkMode(row->dc,1);
+    DrawTextW(row->dc,text,-1,&r,0x825);
+    SetBkMode(row->dc,mode);SetTextColor(row->dc,prior);
+    if(GetFocus()==row->window){
+        Box focus={r.l+3,r.t+3,r.r-3,r.b-3};
+        DrawFocusRect(row->dc,&focus);
+    }
+}
+static void segment(H dc,Point a,Point b){
+    MoveToEx(dc,px(a.x),py(a.y),NULL);
+    LineTo(dc,px(b.x),py(b.y));
+}
+static int etch(const char *layer){
+    for(const char *p=layer;*p;p++)
+        if((p[0]=='E'||p[0]=='e') && (p[1]=='T'||p[1]=='t') &&
+           (p[2]=='C'||p[2]=='c') && (p[3]=='H'||p[3]=='h'))return 1;
+    return 0;
+}
+static void dotted_edge(H dc,int fixed,int start,int end,int horizontal,Box viewbox,H *brush){
+    int axis=horizontal?viewbox.r:viewbox.b;
+    int cross=horizontal?viewbox.b:viewbox.r;
+    if(fixed<0 || fixed>=cross || end<0 || start>=axis)return;
+    int skip=start<0?(-start)/6:0;
+    for(int k=skip;start+6*k<=end && start+6*k<axis;k++){
+        int at=start+6*k,stop=at+3<end+1?at+3:end+1;
+        Box mark=horizontal?(Box){at,fixed,stop,fixed+2}:(Box){fixed,at,fixed+2,stop};
+        FillRect(dc,&mark,brush[k%2]);
+    }
+}
+static void draw_border(H dc,Box area,double width,double height){
+    double m=setup.margin;
+    int x0=px(m),x1=px(width-m),y0=py(height-m),y1=py(m);
+    H brushes[]={CreateSolidBrush(RGB(255,76,84)),CreateSolidBrush(RGB(62,151,255))};
+    dotted_edge(dc,y0,x0,x1,1,area,brushes);dotted_edge(dc,y1,x0,x1,1,area,brushes);
+    dotted_edge(dc,x0,y0,y1,0,area,brushes);dotted_edge(dc,x1,y0,y1,0,area,brushes);
+    DeleteObject(brushes[0]);DeleteObject(brushes[1]);
+}
+#include "sim_view.inc"
+static void draw(H dc,Box area){
+    if(sim_visible){draw_sim(dc,area);return;}
+    fill(dc,area,RGB(31,40,51));
+    int part=selected();
+    if(!(valid && show_sheet) && (part<0 || part>=part_count))return;
+    double width=(valid && show_sheet)?setup.width:parts[part].box.w;
+    double height=(valid && show_sheet)?setup.height:parts[part].box.h;
+    double sx=(area.r-32)/width,sy=(area.b-32)/height;
+    scale=(sx<sy?sx:sy)*zoom;
+    if(scale<=0)return;
+    left=(int)((area.r-width*scale)*0.5+pan_x);bottom=(int)((area.b+height*scale)*0.5+pan_y);
+    if((valid && show_sheet)){
+        fill(dc,(Box){left,py(height),px(width)+1,bottom+1},RGB(85,105,120));
+        fill(dc,(Box){px(setup.margin),py(height-setup.margin),px(width-setup.margin)+1,py(setup.margin)+1},RGB(20,29,40));
+        draw_border(dc,area,width,height);
+    }else fill(dc,area,RGB(20,29,40));
+    Placement single={.part=part};
+    H pens[MAX_PARTS+1]={0};
+    for(int k=0;k<MAX_PARTS;k++)if(k<part_count || k>=MAX_PARTS-extras){
+        pens[k]=CreatePen(0,2,part_colour(k));
+    }
+    pens[MAX_PARTS]=CreatePen(0,1,RGB(255,166,49));
+    H old=SelectObject(dc,pens[0]);
+    for(int i=0;i<((valid && show_sheet)?nest.count:1);i++){
+        const Placement *pos=(valid && show_sheet)?&nest.placed[i]:&single;
+        if((valid && show_sheet) && pos->sheet!=sheet)continue;
+        const Part *p=&parts[pos->part];
+        for(int j=0;j<p->count;j++){
+            const Entity *e=&p->e[j];
+            SelectObject(dc,pens[etch(e->layer)?MAX_PARTS:pos->part]);
+            Point a=transform(e->a,p,pos);
+            if(e->type=='L'){segment(dc,a,transform(e->b,p,pos));continue;}
+            double start=(e->start+pos->degrees)*0.0174532925199433;
+            double sweep=arc_sweep(e);
+            int divisions=(int)(sweep/6)+1;
+            Point previous={a.x+e->radius*cos(start),a.y+e->radius*sin(start)};
+            for(int k=1;k<=divisions;k++){
+                double t=start+sweep*0.0174532925199433*k/divisions;
+                Point next={a.x+e->radius*cos(t),a.y+e->radius*sin(t)};
+                segment(dc,previous,next);previous=next;
+            }
+        }
+    }
+    if(valid && show_sheet && cam_sheet==sheet){
+        H cut=CreatePen(0,1,RGB(238,250,255)),tab=CreatePen(0,3,RGB(255,226,63));
+        for(int j=0;j<cam.count;j++){
+            const CamLoop *l=&cam.loops[j];
+            SelectObject(dc,cut);
+            Point previous=l->cut[0];
+            for(int k=0;k<l->clearing_count;k++){
+                segment(dc,previous,l->clearing[k]);previous=l->clearing[k];
+            }
+            if(l->clearing_count)segment(dc,previous,l->cut[0]);
+            double at=0;
+            for(int i=0;i<l->count;i++){
+                Point a=l->cut[i],b=l->cut[(i+1)%l->count];
+                SelectObject(dc,cut);segment(dc,a,b);
+                double dx=b.x-a.x,dy=b.y-a.y,span=sqrt(dx*dx+dy*dy);
+                if(span>0)for(int k=0;k<cam_tab_count(l);k++){
+                    double center=cam_tab_center(l,k);
+                    double lo=center-l->tab_span/2-at,hi=center+l->tab_span/2-at;
+                    if(lo<0)lo=0;
+                    if(hi>span)hi=span;
+                    if(hi>lo){
+                        SelectObject(dc,tab);
+                        segment(dc,(Point){a.x+dx*lo/span,a.y+dy*lo/span},
+                                   (Point){a.x+dx*hi/span,a.y+dy*hi/span});
+                    }
+                }
+                at+=span;
+            }
+        }
+        SelectObject(dc,old);DeleteObject(cut);DeleteObject(tab);
+    }
+    SelectObject(dc,old);
+    for(int k=0;k<MAX_PARTS;k++)if(pens[k])DeleteObject(pens[k]);
+    DeleteObject(pens[MAX_PARTS]);
+}
+extern BOOL ScreenToClient(H,XY *);
+extern H SetCapture(H);
+extern H SetFocus(H);
+extern BOOL ReleaseCapture(void);
+static double limit_pan(double v){return v>1000000?1000000:v< -1000000?-1000000:v;}
+static void zoom_at(Box r,XY p,int delta){
+    double next=zoom*pow(1.25,delta/120.0);
+    if(next<1)next=1;
+    if(next>64)next=64;
+    if(next==1){reset_camera();return;}
+    double factor=next/zoom;
+    pan_x=limit_pan((p.x-r.r*.5)*(1-factor)+pan_x*factor);
+    pan_y=limit_pan((p.y-r.b*.5)*(1-factor)+pan_y*factor);
+    zoom=next;
+}
+static int wheel(WP w,LP l){
+    XY p={(int16_t)l,(int16_t)(l>>16)};Box r;
+    if(!view || !ScreenToClient(view,&p) || !GetClientRect(view,&r) ||
+       p.x<0 || p.x>=r.r || p.y<0 || p.y>=r.b)return 0;
+    zoom_at(r,p,(int16_t)(w>>16));InvalidateRect(view,NULL,0);return 1;
+}
+static double playback_speed(void){return pow(500,sim_speed/100.0);}
+static void simulation_controls(void){
+    for(int id=SIM_PLAY;id<=SIM_AMC_TEST;id++)ShowWindow(controls[id],sim_visible?5:0);
+    EnableWindow(controls[SIM_SEND_OFFLINE],sim_visible && simulation.count>=2);
+    EnableWindow(controls[SIM_AMC_TEST],sim_visible && simulation.count>=2);
+    ShowWindow(clamp_label,sim_visible?5:0);
+    ShowWindow(speed_label,sim_visible?5:0);
+    SetWindowTextW(camera_label,!sim_visible?U("Scroll to zoom / Drag to pan"):
+        U("Middle: pan / Shift+middle: orbit"));
+    SetWindowTextW(controls[SIM_OPEN],sim_visible?U("Close simulation"):U("Simulate"));
+    SetWindowTextW(controls[SIM_PLAY],sim_playing?U("Pause"):U("Play"));
+    SetWindowTextW(controls[SIM_VIEW],sim_top?U("3D view"):U("Top view"));
+    SetWindowTextW(controls[SIM_CLAMP],clamp_mode?U("Cancel"):U("Add clamp"));
+    EnableWindow(controls[SIM_PLAY],!clamp_mode && !simulation.collision && simulation.next<simulation.count);
+    W speed[24];char text[24];
+    double rate=playback_speed();
+    snprintf(text,sizeof(text),rate<10?"%.1fx":"%.0fx",rate);ascii(speed,text,24);
+    SetWindowTextW(speed_label,speed);
+}
+static void pause_simulation(void){
+    if(sim_playing){KillTimer(mainwin,2);sim_playing=0;}
+}
+static void close_simulation(void){
+    if(!sim_visible)return;
+    pause_simulation();
+    sim_image_free(&sim_image);
+    if(clamp_drag || dragging)ReleaseCapture();
+    sim_visible=clamp_mode=clamp_drag=0;
+    simulation_controls();
+    Box box;GetClientRect(mainwin,&box);position(box.r,box.b);
+    InvalidateRect(view,NULL,1);
+}
+static void simulation_status(void){
+    char text[240];
+    CamSim *s=&simulation;
+    if(s->collision){
+        snprintf(text,sizeof(text),"Clamp %d collision at X %.2f  Y %.2f  Z %.2f mm. Playback stopped.",
+                 s->collision,s->current.x,s->current.y,s->current.z);
+    }else if(clamp_mode){
+        snprintf(text,sizeof(text),"Drag a rectangle for the clamp footprint in top view. Height is measured above stock.");
+    }else{
+        int percent=s->next>=s->count?100:s->duration>0?(int)(100*s->elapsed/s->duration):0;
+        if(percent>99 && s->next<s->count)percent=99;
+        snprintf(text,sizeof(text),
+                 "Simulation %d%% | Z %+.2f mm | %d clamps | Grid %.2f mm | Modeled cutter length %.0f mm"
+                 " | Ramp %d mm/min programmed (MultiCam speed unverified)",
+                 percent,s->current.z,s->clamp_count,s->pitch,s->tool_length,CAM_RAMP_FEED_MM_MIN);
+    }
+    message(text,0);
+}
+static void open_simulation(void){
+    if(sim_visible){close_simulation();message("CAM preview. White = cutter path. Yellow = tabs.",0);return;}
+    if(!valid || !show_sheet || cam_sheet!=sheet)return;
+    if(!simulation.count && !sim_build(&simulation,&cam,&cam_settings,setup.width,setup.height)){
+        message("Could not prepare the simulation. Try a smaller sheet.",1);return;
+    }
+    sim_top=0;sim_visible=1;sim_yaw=-.42;sim_elevation=.65;reset_camera();simulation_controls();
+    Box box;GetClientRect(mainwin,&box);position(box.r,box.b);
+    simulation_status();InvalidateRect(view,NULL,1);
+}
+static void send_offline_simulation(int multicam){
+    if(!sim_visible || simulation.count<2)return;
+    pause_simulation();
+    simulation_controls();
+    const char *error=multicam?offline_send_multicam(&simulation):offline_send(&simulation);
+    if(error)message(error,1);
+    else{
+        char text[120];
+        snprintf(text,sizeof(text),"Offline receiver confirmed %d %s points and the job checksum.",
+                 simulation.count,multicam?"MultiCam test":"simulation");
+        message(text,0);
+    }
+}
+static void toggle_playback(void){
+    if(sim_playing)pause_simulation();
+    else if(!clamp_mode && !simulation.collision && simulation.next<simulation.count){
+        sim_tick=GetTickCount();
+        sim_playing=SetTimer(mainwin,2,50,NULL)!=0;
+        if(!sim_playing){message("Windows could not start playback.",1);return;}
+    }
+    simulation_controls();
+    InvalidateRect(view,NULL,0);
+}
+static void sim_frame(void){
+    DWORD now=GetTickCount(),delta=now-sim_tick;
+    sim_tick=now;
+    if(delta>150)delta=150;
+    int state=sim_advance(&simulation,delta*playback_speed()/1000.0);
+    if(state<=0){pause_simulation();simulation_controls();}
+    simulation_status();InvalidateRect(view,NULL,0);
+}
+static void place_clamp(void){
+    if(clamp_mode){
+        clamp_mode=clamp_drag=0;
+        ReleaseCapture();
+    }else{
+        double height;
+        if(!input(SIM_HEIGHT,&height) || height<1 || height>250){
+            message("Enter a clamp height from 1 to 250 mm.",1);return;
+        }
+        pause_simulation();sim_top=1;clamp_mode=1;
+    }
+    simulation_controls();simulation_status();InvalidateRect(view,NULL,0);
+}
+static void finish_clamp(XY p){
+    clamp_end=p;clamp_drag=clamp_mode=0;ReleaseCapture();
+    Box r;GetClientRect(view,&r);
+    Point a=top_point(r,clamp_start),b=top_point(r,clamp_end);
+    Rect footprint={a.x<b.x?a.x:b.x,a.y<b.y?a.y:b.y,fabs(b.x-a.x),fabs(b.y-a.y)};
+    double height;
+    if(!input(SIM_HEIGHT,&height) || !sim_add_clamp(&simulation,footprint,height))
+        message("Use a footprint at least 1 mm wide and deep. Up to 24 clamps are supported.",1);
+    else {
+        char status_text[180];
+        snprintf(status_text,sizeof(status_text),"Clamp %d placed at X %.1f Y %.1f. Footprint %.1f x %.1f mm, height %.1f mm. Press Play to check.",
+                 simulation.clamp_count,footprint.x,footprint.y,footprint.w,footprint.h,height);
+        message(status_text,0);
+    }
+    simulation_controls();InvalidateRect(view,NULL,0);
+}
+static LP view_proc(H hwnd,UINT msg,WP w,LP l){
+    XY p={(int16_t)l,(int16_t)(l>>16)};
+    switch(msg){
+        case 0x20a:if(wheel(w,l))return 0;break;
+        case 0x201:
+            SetFocus(hwnd);SetCapture(hwnd);
+            if(sim_visible && clamp_mode){clamp_drag=1;clamp_start=clamp_end=p;return 0;}
+            if(sim_visible){ReleaseCapture();return 0;}
+            dragging=1;orbit_drag=zoom_drag=0;drag_from=p;return 0;
+        case 0x204:case 0x207:
+            if(sim_visible && !clamp_drag){
+                SetFocus(hwnd);SetCapture(hwnd);
+                dragging=1;drag_from=p;
+                const int middle=msg==0x207,shift=(w&4)!=0;
+                zoom_drag=middle && shift && (w&8);
+                orbit_drag=middle && !sim_top && !clamp_mode && !zoom_drag && shift;
+                return 0;
+            }
+            break;
+        case 0x200:if(clamp_drag){clamp_end=p;InvalidateRect(hwnd,NULL,0);return 0;}
+        if(dragging){
+            if(zoom_drag){
+                Box bounds;GetClientRect(hwnd,&bounds);
+                zoom_at(bounds,drag_from,(drag_from.y-p.y)*8);
+            }else if(orbit_drag){
+                sim_yaw=fmod(sim_yaw+(p.x-drag_from.x)*.00675,6.283185307179586);
+                sim_elevation+=(p.y-drag_from.y)*.006;
+                if(sim_elevation<.20)sim_elevation=.20;
+                if(sim_elevation>1.48)sim_elevation=1.48;
+            }else {
+                pan_x=limit_pan(pan_x+p.x-drag_from.x);pan_y=limit_pan(pan_y+p.y-drag_from.y);
+            }
+            drag_from=p;InvalidateRect(hwnd,NULL,0);
+        }return 0;
+        case 0x202:if(clamp_drag){finish_clamp(p);return 0;}
+            if(dragging){dragging=0;ReleaseCapture();}return 0;
+        case 0x205:case 0x208:
+            if(dragging){dragging=0;ReleaseCapture();InvalidateRect(hwnd,NULL,0);return 0;}
+            break;
+        case 0x215:dragging=clamp_drag=orbit_drag=zoom_drag=0;return 0;
+        case 0x100:if(w!='F' && w!=0x24)break;
+            /* F and Home fit the current view. */
+            reset_camera();InvalidateRect(hwnd,NULL,0);return 0;
+        case 0x203:reset_camera();sim_yaw=-.42;sim_elevation=.65;InvalidateRect(hwnd,NULL,0);return 0;
+    }
+    if(msg==WM_PAINT){
+        Paint p;Box r;
+        H dc=BeginPaint(hwnd,&p);
+        GetClientRect(hwnd,&r);draw(dc,r);
+        EndPaint(hwnd,&p);return 0;
+    }
+    return DefWindowProcW(hwnd,msg,w,l);
+}
+static void position(int width,int height){
+    if(!view || width<760 || height<340)return;
+    int preview_top=sim_visible?176:112;
+    MoveWindow(view,377,preview_top,width-397,height-preview_top-85,1);
+    MoveWindow(controls[SIM_OPEN],width-269,19,116,28,1);
+    MoveWindow(controls[CHECK_NC],width-145,19,125,28,1);
+    MoveWindow(status,20,height-32,width-40,22,1);
+    MoveWindow(page_label,377,height-64,width-738,25,1);
+    MoveWindow(controls[PREV],width-365,height-70,52,32,1);
+    MoveWindow(controls[NEXT],width-307,height-70,52,32,1);
+    MoveWindow(controls[CAM_SAVE],width-249,height-70,89,32,1);
+    MoveWindow(controls[SAVE],width-154,height-70,134,32,1);
+    int list_height=height-597;
+    if(list_height<58)list_height=58;
+    MoveWindow(controls[SHEETS],20,549,322,list_height,1);
+    InvalidateRect(mainwin,NULL,0);
+}
+static LP main_proc(H hwnd,UINT msg,WP w,LP l){
+    switch(msg){
+        case 0x20a:if(wheel(w,l))return 0;break;
+        case WM_PAINT:{
+            Paint paint;Box r;
+            H dc=BeginPaint(hwnd,&paint);
+            GetClientRect(hwnd,&r);
+            fill(dc,r,paper);
+            fill(dc,(Box){0,0,r.r,5},accent);
+            fill(dc,(Box){359,69,360,r.b-42},RGB(218,229,236));
+            fill(dc,(Box){20,281,342,282},RGB(218,229,236));
+            fill(dc,(Box){20,500,342,501},RGB(218,229,236));
+            fill(dc,(Box){20,r.b-39,r.r-20,r.b-38},RGB(218,229,236));
+            EndPaint(hwnd,&paint);return 0;
+        }
+        case 0x133: /* WM_CTLCOLOREDIT */
+        case 0x134: /* WM_CTLCOLORLISTBOX */
+            SetTextColor((H)w,ink);SetBkColor((H)w,field);return (LP)field_brush;
+        case 0x135: /* WM_CTLCOLORBTN */
+        case 0x138: /* WM_CTLCOLORSTATIC */
+            SetTextColor((H)w,(H)l==status?muted:ink);
+            SetBkColor((H)w,paper);return (LP)paper_brush;
+        case 0x2c: /* WM_MEASUREITEM */
+            if(w==PARTS || w==SHEETS){((MeasureItem *)l)->height=24;return 1;}break;
+        case 0x2b: /* WM_DRAWITEM */
+            if(w==PARTS || w==SHEETS){draw_part_row((const DrawItem *)l);return 1;}
+            if(w>=ADD && w<=SIM_AMC_TEST){draw_action((const DrawItem *)l);return 1;}break;
+        case WM_GETMINMAXINFO:{
+            MinMax *m=(MinMax *)l;m->minTrack=(XY){965,733};return 0;
+        }
+        case WM_SIZE:position((int)(l&65535),(int)((l>>16)&65535));return 0;
+        case 275: /* WM_TIMER */
+            if(w==2 && sim_visible && sim_playing){sim_frame();return 0;}
+            if(w==1 && worker){
+                if(WaitForSingleObject(worker,0)==0){finish_job();return 0;}
+                int value=__atomic_load_n(&percent,__ATOMIC_ACQUIRE);
+                if(!filling && value!=last_percent){
+                    last_percent=value;SendMessageW(bar,1026,value,0);
+                    char caption[100];
+                    _snprintf(caption,sizeof(caption),"Nesting %d%%   |   %s",value,
+                              value<20?"Preparing rotations":value<50?"Comparing layouts":value<86?"Fitting part outlines":value<90?"Trying to empty the last sheet":"Refining layouts for material yield");
+                    message(caption,0);
+                }
+            }
+            return 0;
+        case WM_DESTROY:
+            if(worker){ExitProcess(0);return 0;}
+            clear_cam();
+            for(int i=0;i<part_count;i++)free_part(&parts[i]);
+            for(int i=MAX_PARTS-extras;i<MAX_PARTS;i++)free_part(&parts[i]);
+            DeleteObject(font);DeleteObject(heading);DeleteObject(brand);
+            DeleteObject(paper_brush);DeleteObject(field_brush);
+            PostQuitMessage(0);return 0;
+        case WM_DROPFILES:{
+            if(worker){DragFinish((H)w);return 0;}
+            H drop=(H)w;UINT count=DragQueryFileW(drop,0xffffffffu,NULL,0);
+            for(UINT i=0;i<count;i++)if(DragQueryFileW(drop,i,path,PATHSIZE))add_file(path);
+            DragFinish(drop);return 0;
+        }
+        case 0x114: /* WM_HSCROLL */
+            if(sim_visible && (H)l==controls[SIM_SPEED]){
+                sim_speed=(int)SendMessageW(controls[SIM_SPEED],0x400,0,0);
+                simulation_controls();return 0;
+            }
+            break;
+        case WM_COMMAND:{
+            if(worker)return 0;
+            int id=(int)(w&65535),notification=(int)((w>>16)&65535);
+            if(id==SHEETS && notification==1 && valid){
+                int i=(int)SendMessageW(controls[SHEETS],LB_GETCURSEL,0,0);
+                if(i>=0 && i<nest.sheets){sheet=i;show_sheet=1;SendMessageW(controls[PARTS],LB_SETCURSEL,(WP)-1,0);synchronize();update_preview();}return 0;
+            }
+            if(id==PARTS && notification==1){show_sheet=0;SendMessageW(controls[SHEETS],LB_SETCURSEL,(WP)-1,0);synchronize();update_preview();return 0;}
+            if(notification==0x300 && id>=WIDTH && id<=GAP && valid){dirty();return 0;}
+            if(notification==0x300 && id>=CAM_STOCK && id<=CAM_STEP && cam_sheet>=0){clear_cam();update_preview();return 0;}
+            if(notification!=0)return 0;
+            switch(id){
+                case ADD:open_file();break;
+                case CHECK_NC:inspect_nc();break;
+                case APPLY:if(apply_qty())message("Quantity applied.",0);break;
+                case REMOVE_PART:remove_part();break;
+                case ROTATE:dirty();break;
+                case RUN:run();break;
+                case STOCK:choose_stock();break;
+                case PREV:if(valid && sheet>0){sheet--;SendMessageW(controls[SHEETS],LB_SETCURSEL,sheet,0);update_preview();}break;
+                case NEXT:if(valid && sheet+1<nest.sheets){sheet++;SendMessageW(controls[SHEETS],LB_SETCURSEL,sheet,0);update_preview();}break;
+                case SAVE:if(apply_qty() && valid)save_sheet(0);break;
+                case CAM_PREVIEW:if(apply_qty())preview_cam();break;
+                case CAM_SAVE:if(apply_qty())save_sheet(1);break;
+                case SIM_OPEN:open_simulation();break;
+                case SIM_SEND_OFFLINE:send_offline_simulation(0);break;
+                case SIM_AMC_TEST:send_offline_simulation(1);break;
+                case SIM_PLAY:toggle_playback();break;
+                case SIM_RESTART:pause_simulation();sim_reset(&simulation);
+                    simulation_controls();simulation_status();InvalidateRect(view,NULL,0);break;
+                case SIM_VIEW:if(!clamp_mode){sim_top=!sim_top;reset_camera();
+                    simulation_controls();InvalidateRect(view,NULL,0);}break;
+                case SIM_CLAMP:place_clamp();break;
+                case SIM_CLEAR:pause_simulation();simulation.clamp_count=0;sim_reset(&simulation);
+                    simulation_controls();simulation_status();InvalidateRect(view,NULL,0);break;
+            }
+            return 0;
+        }
+    }
+    return DefWindowProcW(hwnd,msg,w,l);
+}
+static void build_ui(void){
+    H name=control(U("STATIC"),U("SheetFit Router"),0,20,18,322,35,0,0);
+    SendMessageW(name,48,(WP)brand,1);
+    SendMessageW(label(U("DXF parts"),20,75,170),48,(WP)heading,1);
+    button(U("Add DXFs..."),ADD,217,69,125);
+    control(U("LISTBOX"),U(""),PARTS,20,106,322,132,TAB|0x00200151u,0);
+    label(U("Qty"),20,250,30);edit(U(""),QTY,54,246,62);
+    button(U("Apply"),APPLY,123,244,78);button(U("Remove"),REMOVE_PART,240,244,102);
+    SendMessageW(label(U("Sheet setup  (mm)"),20,293,280),48,(WP)heading,1);
+    label(U("Width"),20,326,55);edit(U("2400"),WIDTH,78,322,77);
+    label(U("Height"),176,326,60);edit(U("1200"),HEIGHT,245,322,97);
+    label(U("Border"),20,358,55);edit(U("15"),MARGIN,78,354,77);
+    label(U("Part gap"),176,358,66);edit(U("12"),GAP,245,354,97);
+    check(U("Allow free rotation"),ROTATE,20,386,310,1);
+    check(U("Export legacy R12 DXF"),LEGACY,20,411,310,0);
+    button(U("Run Nest"),RUN,20,448,322);
+    MoveWindow(controls[RUN],20,448,322,34,1);
+    bar=control(U("msctls_progress32"),U(""),0,20,486,322,7,1,0);
+    ShowWindow(bar,0);
+    SendMessageW(label(U("Nested sheets"),20,521,168),48,(WP)heading,1);
+    button(U("Fill with stock..."),STOCK,192,514,150);
+    control(U("LISTBOX"),U(""),SHEETS,20,549,322,84,TAB|0x00200151u,0);
+    SendMessageW(label(U("Preview"),377,23,94),48,(WP)heading,1);
+    camera_label=label(U("Scroll to zoom / Drag to pan"),474,24,212);
+    button(U("Simulate"),SIM_OPEN,0,19,116);
+    button(U("Check NC..."),CHECK_NC,0,19,125);
+    label(U("Stock mm"),377,70,59);edit(U("10"),CAM_STOCK,436,65,43);
+    label(U("Through"),487,70,56);edit(U("1.5"),CAM_THROUGH,547,65,43);
+    label(U("Cutter"),599,70,43);edit(U("4"),CAM_TOOL,643,65,40);
+    label(U("Stepdown"),692,70,63);edit(U("1.5"),CAM_STEP,758,65,42);
+    button(U("Preview CAM"),CAM_PREVIEW,810,64,112);
+    button(U("Play"),SIM_PLAY,377,105,60);button(U("Restart"),SIM_RESTART,443,105,65);
+    control(U("msctls_trackbar32"),U(""),SIM_SPEED,520,105,180,29,TAB|0x10,0);
+    SendMessageW(controls[SIM_SPEED],0x406,1,100<<16);
+    SendMessageW(controls[SIM_SPEED],0x405,1,sim_speed);
+    speed_label=label(U(""),707,111,61);
+    button(U("Top view"),SIM_VIEW,771,105,85);
+    button(U("Add clamp"),SIM_CLAMP,377,137,88);
+    clamp_label=label(U("Height mm"),475,143,70);edit(U("20"),SIM_HEIGHT,546,138,45);
+    button(U("Clear clamps"),SIM_CLEAR,601,137,105);
+    button(U("Send offline"),SIM_SEND_OFFLINE,717,137,114);
+    button(U("MultiCam test"),SIM_AMC_TEST,837,137,106);
+    simulation_controls();
+    view=control(U("RouterNestPreview"),U(""),0,377,112,680,500,0,0);
+    page_label=label(U(""),377,588,500);
+    status=label(U("Drop DXF parts here or use Add DXFs."),20,640,900);
+    button(U("Prev"),PREV,0,0,52);button(U("Next"),NEXT,0,0,52);
+    button(U("Save NC..."),CAM_SAVE,0,0,89);
+    button(U("Save sheet DXF..."),SAVE,0,0,134);
+    synchronize();update_preview();
+    Box r;GetClientRect(mainwin,&r);position(r.r,r.b);
+}
+void entry(void){
+    check_for_update();
+    // Fixed geometry uses system scaling on high-DPI displays.
+    const DWORD common[]={8,32|4};InitCommonControlsEx(common);
+    instance=GetModuleHandleW(NULL);
+    font=CreateFontW(-14,0,0,0,400,0,0,0,1,0,0,5,0,U("Segoe UI"));
+    heading=CreateFontW(-15,0,0,0,600,0,0,0,1,0,0,5,0,U("Segoe UI"));
+    brand=CreateFontW(-28,0,0,0,650,0,0,0,1,0,0,5,0,U("Segoe UI"));
+    paper_brush=CreateSolidBrush(paper);field_brush=CreateSolidBrush(field);
+    WindowClass klass={0};
+    klass.size=sizeof(klass);klass.proc=main_proc;klass.instance=instance;
+    klass.cursor=LoadCursorW(NULL,(const W *)32512);klass.background=paper_brush;
+    klass.name=U("RouterNestWindow");
+    if(!RegisterClassExW(&klass))ExitProcess(1);
+    klass.style=8;klass.name=U("RouterNestPreview");klass.proc=view_proc;klass.background=NULL;
+    if(!RegisterClassExW(&klass))ExitProcess(1);
+    mainwin=CreateWindowExW(0,U("RouterNestWindow"),title,0x06cf0000u,
+        (int)0x80000000,0,1160,805,NULL,NULL,instance,NULL);
+    if(!mainwin)ExitProcess(1);
+    build_ui();DragAcceptFiles(mainwin,1);
+    ShowWindow(mainwin,5);UpdateWindow(mainwin);
+    Msg msg;int next;
+    while((next=GetMessageW(&msg,NULL,0,0))>0){
+        TranslateMessage(&msg);DispatchMessageW(&msg);
+    }
+    ExitProcess(next<0?1:(UINT)msg.w);
+}

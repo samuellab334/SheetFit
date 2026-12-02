@@ -1,0 +1,9 @@
+/build/
+*.exe
+*.update.lock
+*.download
+*.previous
+*.pcap
+*.pcapng
+*.RDY
+*.rdy
