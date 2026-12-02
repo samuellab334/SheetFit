@@ -119,28 +119,40 @@ static void worktable(Scene *scene,const CamSim *s,double pixel){
     plane(scene,-inset,-inset,s->width+2*inset,s->height+2*inset,-s->stock-.1,COLOR(19,28,38));
 }
 static uint32_t surface_color(double depth,double stock,double wall){
-    if(depth<=-stock)return COLOR(20,50,61);
+    double through=min(1,max(0,(1-wall)*(-depth-stock+min(.3,stock*.15))/min(.3,stock*.15)));
     /* Tint exposed floors even on shallow passes. Keep steep walls aluminum
        with a neutral dark edge so they read the same from either side. */
     double cut=min(1,max(0,-depth/min(.18,stock*.1)));
     double floor=cut*(1-wall);
     double shadow=wall*36;
-    return COLOR((unsigned)(192-146*floor-shadow),
-                 (unsigned)(201-52*floor-shadow),
-                 (unsigned)(210-58*floor-shadow));
+    return COLOR((unsigned)((192-146*floor-shadow)*(1-through)+20*through),
+                 (unsigned)((201-52*floor-shadow)*(1-through)+50*through),
+                 (unsigned)((210-58*floor-shadow)*(1-through)+61*through));
 }
 static double z_at(const CamSim *s,int x,int y){
     return -s->stock*s->surface[(size_t)y*s->cols+x]/255.0;
 }
-/* Filter the display mesh around a cut edge, leaving the stock and tool model
-   at their original resolution. Fully cut samples retain their full depth. */
+/* Filter only the display mesh, including the lip of through cuts. */
 static double edge_z(const CamSim *s,int x,int y,int last_x,int last_y,double center){
-    if(center<=-s->stock)return center;
     int left=x>0?x-1:x,right=x<last_x?x+1:x;
     int down=y>0?y-1:y,up=y<last_y?y+1:y;
     double sides=z_at(s,left,y)+z_at(s,right,y)+z_at(s,x,down)+z_at(s,x,up);
     double corners=z_at(s,left,down)+z_at(s,left,up)+z_at(s,right,down)+z_at(s,right,up);
     return (4*center+2*sides+corners)/16;
+}
+/* Unproject both the stock top and bottom. Their combined bounds include
+   every mesh cell that could be visible, even at a shallow orbit angle. */
+static Rect visible_stock(const Scene *scene,double stock){
+    SimProjection v=scene->view;
+    double left=1e30,right=-1e30,bottom=1e30,top=-1e30;
+    for(int i=0;i<8;i++){
+        double z=i&4?-stock:0;
+        double u=((i&1?scene->image->width:0)-v.x)/v.scale;
+        double t=((v.y-(i&2?scene->image->height:0))/v.scale-v.lift*z)/v.tilt;
+        double x=v.c*u+v.s*t,y=-v.s*u+v.c*t;
+        left=min(left,x);right=max(right,x);bottom=min(bottom,y);top=max(top,y);
+    }
+    return (Rect){left,bottom,right-left,top-bottom};
 }
 static void stock(Scene *scene,const CamSim *s,int samples){
     const uint32_t top=COLOR(192,201,210);
@@ -158,7 +170,12 @@ static void stock(Scene *scene,const CamSim *s,int samples){
     int end=(int)min(last_y-1,s->last_dirty+smooth);
     plane(scene,0,0,s->width,(start+.5)*p,0,top);
     plane(scene,0,(end+1.5)*p,s->width,s->height,0,top);
-    for(int y=start;y<=end;y++){
+    Rect visible=visible_stock(scene,s->stock);
+    int visible_left=(int)max(0,min(last_x,floor(visible.x/p)-1));
+    int visible_right=(int)max(-1,min(last_x-1,ceil((visible.x+visible.w)/p)));
+    int visible_bottom=(int)max(start,min(end+1,floor(visible.y/p)-1));
+    int visible_top=(int)max(start-1,min(end,ceil((visible.y+visible.h)/p)));
+    for(int y=visible_bottom;y<=visible_top;y++){
         int lo=(int)min(s->dirty_min[y],s->dirty_min[y+1]);
         int hi=(int)max(s->dirty_max[y],s->dirty_max[y+1]);
         if(smooth && y>0){
@@ -172,7 +189,8 @@ static void stock(Scene *scene,const CamSim *s,int samples){
         lo=(int)max(0,lo-1-smooth);hi=(int)min(last_x-1,hi+smooth);
         plane(scene,0,a,(lo+.5)*p,b,0,top);
         plane(scene,(hi+1.5)*p,a,s->width,b,0,top);
-        for(int x=lo;x<=hi;){
+        int first=(int)max(lo,visible_left),last=(int)min(hi,visible_right);
+        for(int x=first;x<=last;){
             double za=z_at(s,x,y),zb=z_at(s,x+1,y),zc=z_at(s,x+1,y+1),zd=z_at(s,x,y+1);
             double x0=(x+.5)*p,x1=x0+p;
             if(smooth){
@@ -181,7 +199,15 @@ static void stock(Scene *scene,const CamSim *s,int samples){
             }
             if(za==zb && za==zc && za==zd){
                 int stop=x+1;
-                while(!smooth && stop<=hi && z_at(s,stop+1,y)==za && z_at(s,stop+1,y+1)==za)stop++;
+                while(stop<=last){
+                    double top_z=z_at(s,stop+1,y),bottom_z=z_at(s,stop+1,y+1);
+                    if(smooth){
+                        top_z=edge_z(s,stop+1,y,last_x,last_y,top_z);
+                        bottom_z=edge_z(s,stop+1,y+1,last_x,last_y,bottom_z);
+                    }
+                    if(top_z!=za || bottom_z!=za)break;
+                    stop++;
+                }
                 plane(scene,x0,a,(stop+.5)*p,b,za,surface_color(za,s->stock,0));
                 x=stop;continue;
             }
