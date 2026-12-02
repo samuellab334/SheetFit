@@ -14,6 +14,14 @@ function Find-SheetFitUpdate($Release, [version]$CurrentVersion) {
     }
 }
 
+function Confirm-SheetFitUpdate($Tag) {
+    $shell = New-Object -ComObject WScript.Shell
+    $version = $Tag.Substring(1)
+    $message = "SheetFit $version is available. Download it now and install it when SheetFit closes?"
+    # Yes/No, question icon, No selected by default, and request foreground.
+    return ($shell.Popup($message, 60, 'SheetFit Update', 0x10124) -eq 6)
+}
+
 function Install-SheetFitUpdate($Target, $Stage, $Backup, $Asset, $OriginalHash) {
     if ((Get-Item -LiteralPath $Stage).Length -ne $Asset.size -or
         (Get-FileHash -LiteralPath $Stage).Hash -ine $Asset.digest.Substring(7)) { return }
@@ -38,6 +46,7 @@ function Update-SheetFit($Target, [int]$ParentId, [version]$CurrentVersion) {
         $asset = Find-SheetFitUpdate $release $CurrentVersion
         if (!$asset) { return }
         $lock = [IO.File]::Open("$Target.update.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+        if ($parent.HasExited -or !(Confirm-SheetFitUpdate $release.tag_name) -or $parent.HasExited) { return }
         $originalHash = (Get-FileHash -LiteralPath $Target).Hash
         $id = [guid]::NewGuid().ToString('N')
         $stage = "$Target.$id.download"
