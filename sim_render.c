@@ -154,9 +154,8 @@ static Rect visible_stock(const Scene *scene,double stock){
     }
     return (Rect){left,bottom,right-left,top-bottom};
 }
-static void stock(Scene *scene,const CamSim *s,int samples){
+static void stock_surface(Scene *scene,const CamSim *s,int samples){
     const uint32_t top=COLOR(192,201,210);
-    sides(scene,(Rect){0,0,s->width,s->height},-s->stock,0,COLOR(121,134,148));
     if(!s->dirty_min || s->first_dirty>s->last_dirty){
         plane(scene,0,0,s->width,s->height,0,top);return;
     }
@@ -223,6 +222,31 @@ static void stock(Scene *scene,const CamSim *s,int samples){
         }
     }
 }
+static void stock(Scene *scene,const CamSim *s,int samples){
+    sides(scene,(Rect){0,0,s->width,s->height},-s->stock,0,COLOR(121,134,148));
+    double scale=scene->view.scale;
+    if(s->first_dirty<=s->last_dirty && s->pitch*scale>samples*1.35){
+        Rect view=visible_stock(scene,s->stock);
+        double pitch=max(.82*samples/scale,max(view.w,view.h)/2200);
+        double pad=4*pitch;
+        /* Anchor the detailed grid to the sheet so panning does not shift the samples. */
+        double left=max(0,floor((view.x-pad)/pitch)*pitch);
+        double bottom=max(0,floor((view.y-pad)/pitch)*pitch);
+        double right=min(s->width,ceil((view.x+view.w+pad)/pitch)*pitch);
+        double top=min(s->height,ceil((view.y+view.h+pad)/pitch)*pitch);
+        CamSim detail;
+        if(pitch<s->pitch && sim_detail_region(&detail,s,(Rect){left,bottom,right-left,top-bottom},pitch)){
+            Scene local=*scene;
+            local.view.x+=scale*(local.view.c*left-local.view.s*bottom);
+            local.view.y-=scale*local.view.tilt*(local.view.s*left+local.view.c*bottom);
+            stock_surface(&local,&detail,samples);
+            sim_free(&detail);
+            return;
+        }
+    }
+    stock_surface(scene,s,samples);
+}
+
 static void cylinder(Scene *scene,CamMove m,double low,double high,double radius,uint32_t color){
     const int segments=40;
     Vertex a=V(m.x+radius,m.y,low);

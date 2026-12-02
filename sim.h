@@ -19,6 +19,7 @@ typedef struct {
 int sim_build(CamSim *,const CamPlan *,const CamSettings *,double,double);
 const char *sim_check_job(const CamSim *);
 void sim_free(CamSim *);
+int sim_detail_region(CamSim *,const CamSim *,Rect,double pitch);
 void sim_reset(CamSim *);
 int sim_add_clamp(CamSim *,Rect,double);
 /* Returns 1 while more motion is available, 0 at the end, -1 on collision. */

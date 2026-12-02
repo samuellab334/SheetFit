@@ -128,7 +128,14 @@ static void remove_stock(CamSim *s,CamMove a,CamMove b){
     for(int y=y0;y<=y1;y++){
         double yy=(y+.5)*p-a.y;
         if((y+.5)*p>s->height)break;
-        for(int x=x0;x<=x1;x++){
+        int first=x0,last=x1;
+        if(fabs(dy)>1e-12){
+            double t0=clamp((yy-reach)/dy,0,1),t1=clamp((yy+reach)/dy,0,1);
+            double u=a.x+t0*dx,v=a.x+t1*dx;
+            first=(int)max(x0,((min(u,v)-reach)/p)-1);
+            last=(int)min(x1,(max(u,v)+reach)/p);
+        }
+        for(int x=first;x<=last;x++){
             if((x+.5)*p>s->width)break;
             double xx=(x+.5)*p-a.x;
             double middle=d>1e-12?(xx*dx+yy*dy)/d:0;
@@ -167,6 +174,35 @@ static void remove_stock(CamSim *s,CamMove a,CamMove b){
         }
     }
 }
+int sim_detail_region(CamSim *detail,const CamSim *source,Rect region,double pitch){
+    *detail=(CamSim){.width=region.w,.height=region.h,.pitch=pitch,
+                     .stock=source->stock,.radius=source->radius};
+    if(region.w<=0 || region.h<=0 || region.w/pitch>2300 || region.h/pitch>2300)return 0;
+    detail->cols=(int)(region.w/pitch)+1;
+    detail->rows=(int)(region.h/pitch)+1;
+    size_t cells=(size_t)detail->cols*detail->rows;
+    detail->removed=calloc(cells,1);
+    detail->surface=calloc(cells,1);
+    detail->dirty_min=malloc((size_t)detail->rows*sizeof(*detail->dirty_min));
+    detail->dirty_max=malloc((size_t)detail->rows*sizeof(*detail->dirty_max));
+    if(!detail->removed || !detail->surface || !detail->dirty_min || !detail->dirty_max){
+        sim_free(detail);return 0;
+    }
+    detail->first_dirty=detail->rows;detail->last_dirty=-1;
+    for(int y=0;y<detail->rows;y++){detail->dirty_min[y]=detail->cols;detail->dirty_max[y]=-1;}
+    double margin=detail->radius+pitch;
+    int end=source->next<source->count?source->next:source->count-1;
+    for(int i=1;i<=end;i++){
+        CamMove a=source->moves[i-1],b=i==source->next?source->current:source->moves[i];
+        if(b.rapid || (a.z>=0 && b.z>=0))continue;
+        if(max(a.x,b.x)<region.x-margin || min(a.x,b.x)>region.x+region.w+margin ||
+           max(a.y,b.y)<region.y-margin || min(a.y,b.y)>region.y+region.h+margin)continue;
+        a.x-=region.x;a.y-=region.y;b.x-=region.x;b.y-=region.y;
+        remove_stock(detail,a,b);
+    }
+    return 1;
+}
+
 int sim_advance(CamSim *s,double seconds){
     if(s->collision)return -1;
     while(seconds>0 && s->next<s->count){
