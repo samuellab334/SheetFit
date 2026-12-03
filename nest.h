@@ -28,6 +28,7 @@ const char *load_dxf(FILE *f,Part *part);
 void free_part(Part *part);
 const char *pack(const Part *parts,int count,const Settings *settings,Nest *nest,int *bad);
 const char *fill_stock(const Part *,const int *,const Settings *,Nest *,int);
+const char *stock_order(const Part *,int,const Settings *,int allow_large,int counts[2]);
 Rect nest_bounds(const Nest *,int sheet);
 int write_dxf(FILE *f,const Part *parts,const Nest *nest,int sheet,int legacy);
 Point transform(Point p,const Part *part,const Placement *placement);

@@ -650,3 +650,111 @@ done:
     }
     free(sets);return error;
 }
+
+/* Try independent purchase plans using the same clearance, rotation and
+   rectangle placement rules as the regular nester. */
+static int purchase_cost(const int counts[2]){
+    return 16*counts[0]+25*counts[1];
+}
+static void consider_purchase(int best[2],const int candidate[2]){
+    int cost=purchase_cost(candidate),prior=purchase_cost(best);
+    if(!prior || cost<prior ||
+       (cost==prior && candidate[0]+candidate[1]<best[0]+best[1])){
+        best[0]=candidate[0];best[1]=candidate[1];
+    }
+}
+static void mixed_purchase(const Part *parts,int count,const Settings size[2],
+                           const Orientations *angles,const int *large_only,
+                           int large_limit,int mode,unsigned seed,int best[2]){
+    Item items[MAX_ITEMS];int total=0,opened=0,counts[2]={0};
+    FreeRects *sheets=calloc(MAX_ITEMS,sizeof(*sheets));
+    unsigned char sheet_size[MAX_ITEMS];
+    if(!sheets)return;
+    for(int p=0;p<count;p++){
+        Rect b=parts[p].box;
+        for(int j=0;j<parts[p].qty;j++){
+            double score=mode%3==1?max(b.w,b.h):b.w*b.h;
+            if(seed){seed=1664525u*seed+1013904223u;score*=.65+(seed>>8)/16777216.0;}
+            items[total]=(Item){p,total,score+(large_only[p]?1e12:0),min(b.w,b.h)};
+            total++;
+        }
+    }
+    qsort(items,(size_t)total,sizeof(*items),compare);
+    int done=0;
+    for(;done<total;done++){
+        int p=items[done].part,j;
+        Candidate spot={0};
+        for(j=0;j<opened;j++){
+            if(large_only[p] && !sheet_size[j])continue;
+            spot=choose(&sheets[j],&angles[p],&size[sheet_size[j]],3+mode%3);
+            if(spot.ok)break;
+        }
+        if(j==opened){
+            int big=counts[1]<large_limit;
+            if(large_only[p] && !big)break;
+            /* For this budget, open large sheets before small ones so that
+               small parts can reuse the stock occupied by oversized parts. */
+            counts[big]++;
+            if(purchase_cost(best) && purchase_cost(counts)>purchase_cost(best))break;
+            sheet_size[opened++]=(unsigned char)big;
+            if(!init_sheet(&sheets[j],&size[big]))break;
+            spot=choose(&sheets[j],&angles[p],&size[big],3+mode%3);
+            if(!spot.ok)break;
+        }
+        if(!subtract(&sheets[j],spot.rect))break;
+    }
+    if(done==total)consider_purchase(best,counts);
+    for(int i=0;i<opened;i++)free(sheets[i].r);
+    free(sheets);
+}
+const char *stock_order(const Part *parts,int count,const Settings *base,int allow_large,int counts[2]){
+    counts[0]=counts[1]=0;
+    if(count<1)return NULL;
+    if(count>MAX_PARTS)return "Too many DXFs in a stock group.";
+    int total=0;
+    for(int i=0;i<count;i++){
+        if(parts[i].qty<1 || parts[i].qty>MAX_ITEMS-total)return "Invalid stock-group quantity.";
+        total+=parts[i].qty;
+    }
+    Settings size[2]={*base,*base};
+    size[0].width=2400;size[0].height=1200;
+    size[1].width=3000;size[1].height=1500;
+    for(int i=0;i<2;i++)size[i].progress=NULL;
+    Nest *layout=malloc(sizeof(*layout));
+    if(!layout)return "Out of memory calculating stock.";
+    int limit=allow_large?2:1;
+    const char *error=NULL;
+    for(int i=0;i<limit;i++){
+        int bad=-1;
+        const char *e=pack(parts,count,&size[i],layout,&bad);
+        if(e){error=e;continue;}
+        int candidate[2]={0};
+        candidate[i]=layout->sheets;
+        consider_purchase(counts,candidate);
+    }
+    free(layout);
+    if(allow_large && purchase_cost(counts)>25){
+        Orientations *angles=calloc((size_t)count,sizeof(*angles));
+        if(angles){
+            int large_only[MAX_PARTS]={0};
+            for(int i=0;i<count;i++){
+                options(&parts[i],&angles[i],base->rotate);
+                large_only[i]=1;
+                for(int a=0;a<angles[i].n;a++){
+                    Rect b=angles[i].option[a].b;
+                    if(b.w+2*base->margin<=2400+EPS && b.h+2*base->margin<=1200+EPS){
+                        large_only[i]=0;break;
+                    }
+                }
+            }
+            int max_large=purchase_cost(counts)/25;
+            int stride=max_large>32?(max_large+31)/32:1;
+            for(int big=1;big<=max_large;big+=stride)
+                for(int run=0;run<12;run++)
+                    mixed_purchase(parts,count,size,angles,large_only,big,run,
+                                   run<3?0:2654435761u*(unsigned)run,counts);
+            free(angles);
+        }
+    }
+    return counts[0] || counts[1]?NULL:error;
+}

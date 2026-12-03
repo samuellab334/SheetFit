@@ -10,7 +10,7 @@ Start with an empty Parts list and choose **Import Cut List**. Select a ZIP or e
 
 ## Stock Order
 
-After importing a cut list, open **Stock Order** to compare sheet counts for 1200 x 2400 mm and 1500 x 3000 mm. Each count uses one size for the entire material and thickness group. Estimates use a zero part gap for steel and aluminium up to 6 mm and retain the configured part gap for router materials. The sheet border applies to both.
+After importing a cut list, open **Stock Order** to compare sheet counts for 1200 x 2400 mm and 1500 x 3000 mm. Each row recommends quantities to buy for a single plan, allowing mixed sizes for laser groups and only 1200 x 2400 mm for router groups. SheetFit ranks the layouts it finds by their total purchased sheet area. Estimates use a zero part gap for steel and aluminium up to 6 mm and retain the configured part gap for router materials. The sheet border applies to both.
 
 ## Build and release
 

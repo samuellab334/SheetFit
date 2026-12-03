@@ -125,7 +125,7 @@ static CutGroup *cut_groups[MAX_CUT_GROUPS];
 static int cut_group_count,active_group=-1,restoring_group;
 static H order_worker,order_title,order_note;
 static int order_return=FLOW_PARTS,order_count;
-static struct { int sheets[2],laser; const char *error[2]; Settings setup; } order[MAX_CUT_GROUPS];
+static struct { int sheets[2],laser; const char *error; Settings setup; } order[MAX_CUT_GROUPS];
 static int cam_sheet=-1;
 static CamSim simulation;
 static SimImage sim_image;
@@ -1017,22 +1017,12 @@ static int laser_stock(const CutGroup *group){
 }
 static DWORD estimate_stock(void *unused){
     (void)unused;
-    Nest *result=malloc(sizeof(*result));
     for(int i=0;i<order_count;i++){
         const CutGroup *group=cut_groups[i];
         const Part *source=i==active_group?parts:group->parts;
         int count=i==active_group?part_count:group->count;
-        for(int size=0;size<2;size++){
-            if(!result){order[i].error[size]="out of memory";continue;}
-            if(!count)continue;
-            Settings stock=order[i].setup;
-            stock.width=size?3000:2400;stock.height=size?1500:1200;
-            int bad=-1;
-            order[i].error[size]=pack(source,count,&stock,result,&bad);
-            if(!order[i].error[size])order[i].sheets[size]=result->sheets;
-        }
+        order[i].error=stock_order(source,count,&order[i].setup,order[i].laser,order[i].sheets);
     }
-    free(result);
     return 0;
 }
 static void stock_order_finished(void){
@@ -1043,15 +1033,15 @@ static void stock_order_finished(void){
     SendMessageW(controls[ORDER_RESULTS],LB_ADDSTRING,0,(LP)U("Material and thickness\t1200 x 2400\t1500 x 3000\tProcess / gap"));
     for(int i=0;i<order_count;i++){
         W row[260],cells[128];char text[128],a[24],b[24];
-        if(order[i].error[0])strcpy(a,"Can't nest");else snprintf(a,sizeof(a),"%d",order[i].sheets[0]);
-        if(order[i].error[1])strcpy(b,"Can't nest");else snprintf(b,sizeof(b),"%d",order[i].sheets[1]);
+        if(order[i].error)strcpy(a,"Can't nest");else snprintf(a,sizeof(a),"%d",order[i].sheets[0]);
+        if(order[i].error && order[i].laser)strcpy(b,"Can't nest");else snprintf(b,sizeof(b),"%d",order[i].sheets[1]);
         copy(row,cut_groups[i]->name,260);
         snprintf(text,sizeof(text),"\t%s\t%s\t%s",a,b,order[i].laser?"Laser / 0 mm":"Router");
         ascii(cells,text,128);append(row,cells,260);
         SendMessageW(controls[ORDER_RESULTS],LB_ADDSTRING,0,(LP)row);
     }
     workflow_controls();
-    message("Sheet counts are estimates. Each size column is a separate stock choice.",0);
+    message("Recommended quantities to buy. Plans are ranked by total sheet area.",0);
 }
 static void calculate_stock_order(void){
     if(!cut_group_count){message("Import a material cut list first, using Import All to include the whole job.",0);return;}
@@ -1085,7 +1075,7 @@ static void calculate_stock_order(void){
     if(!order_worker){KillTimer(mainwin,4);message("Could not start stock estimates.",1);return;}
     for(int id=ADD;id<=ORDER_RUN;id++)EnableWindow(controls[id],0);
     SendMessageW(controls[ORDER_RESULTS],LB_RESETCONTENT,0,0);
-    message("Calculating both sheet sizes for each material group...",0);
+    message("Comparing stock combinations for each material group...",0);
 }
 static void show_stock_order(void){
     if(workflow==FLOW_ORDER)return;
@@ -1426,7 +1416,7 @@ static void build_ui(void){
     button(U("Continue to Nest"),FLOW_NEXT,20,0,322);
     button(U("Stock Order"),FLOW_ORDER,817,15,108);
     order_title=label(U("Stock Order"),20,74,300);SendMessageW(order_title,48,(WP)heading,1);
-    order_note=label(U("Compare sheet counts by size. Each column assumes that size is used for the entire group."),24,116,820);
+    order_note=label(U("Order the quantities shown in both columns. Router groups use 1200 x 2400 only."),24,116,820);
     control(U("LISTBOX"),U(""),ORDER_RESULTS,20,141,900,350,TAB|0x00200081u,0);
     const int tabs[]={158,242,326};SendMessageW(controls[ORDER_RESULTS],0x192,3,(LP)tabs);
     button(U("Recalculate"),ORDER_RUN,797,70,138);
