@@ -81,7 +81,7 @@ enum { ADD=100, PARTS, QTY, APPLY, REMOVE_PART, WIDTH, HEIGHT, MARGIN, GAP,
        RUN, PREV, NEXT, STOCK, SAVE, CAM_MATERIAL, CAM_STOCK, CAM_THROUGH, CAM_TOOL,
        CAM_STEP, CAM_SAVE, SIM_PLAY, SIM_RESTART, SIM_SPEED,
        SIM_VIEW, SIM_CLAMP, SIM_HEIGHT, SIM_CLEAR, SIM_SEND_OFFLINE, SIM_AMC_TEST, SIM_ROUTER,
-       FLOW_PARTS, FLOW_NEST, FLOW_SIMULATE, FLOW_SEND, FLOW_NEXT };
+       FLOW_PARTS, FLOW_NEST, FLOW_SIMULATE, FLOW_SEND, FLOW_NEXT, IMPORT_CUTLIST };
 enum { WM_DESTROY=2, WM_SIZE=5, WM_PAINT=15, WM_GETMINMAXINFO=36,
        WM_COMMAND=273, WM_DROPFILES=563, LB_ADDSTRING=384, LB_SETCURSEL=390,
        LB_GETCURSEL=392, LB_RESETCONTENT=388, EM_SETLIMITTEXT=197,
@@ -92,7 +92,7 @@ enum { WM_DESTROY=2, WM_SIZE=5, WM_PAINT=15, WM_GETMINMAXINFO=36,
 #define RGB(r,g,b) ((DWORD)((r)|((g)<<8)|((b)<<16)))
 #define PATHSIZE 32768
 static const W *title=U("SheetFit");
-static H instance,mainwin,view,font,heading,brand,status,page_label,controls[FLOW_NEXT+1];
+static H instance,mainwin,view,font,heading,brand,status,page_label,controls[IMPORT_CUTLIST+1];
 static H paper_brush,field_brush;
 static const DWORD ink=RGB(24,42,57),muted=RGB(78,101,119),paper=RGB(255,255,255);
 static const DWORD field=RGB(241,246,249),accent=RGB(0,101,96);
@@ -106,6 +106,9 @@ static Nest nest;
 static CamPlan cam;
 static CamSettings cam_settings;
 static CamMaterial selected_material;
+static int cutlist_unknown_material;
+static H cutlist_process;
+static W cutlist_result[260];
 static int cam_sheet=-1;
 static CamSim simulation;
 static SimImage sim_image;
@@ -303,6 +306,100 @@ static void open_file(void){
     }
     else if(CommDlgExtendedError())message("Windows could not open the file picker.",1);
 }
+extern DWORD GetTempPathW(DWORD,W *);
+extern UINT GetTempFileNameW(const W *,const W *,UINT,W *);
+extern BOOL RemoveDirectoryW(const W *);
+
+static void start_cutlist(void){
+    if(part_count || extras){message("Clear the existing parts before importing a cut-list group.",1);return;}
+    W temp[260];
+    DWORD size=GetTempPathW(260,temp);
+    if(!size || size>=240 || !GetTempFileNameW(temp,U("SFC"),0,cutlist_result)){
+        message("Could not reserve a temporary cut-list file.",1);return;
+    }
+    if(!SetTimer(mainwin,3,100,NULL)){
+        _wremove(cutlist_result);message("Could not start cut-list import.",1);return;
+    }
+    cutlist_process=start_cutlist_import(cutlist_result);
+    if(!cutlist_process){
+        KillTimer(mainwin,3);_wremove(cutlist_result);message("Could not open the cut-list importer.",1);return;
+    }
+    EnableWindow(mainwin,0);
+}
+static void finish_cutlist(void){
+    extern BOOL CloseHandle(H);
+    CloseHandle(cutlist_process);cutlist_process=NULL;KillTimer(mainwin,3);EnableWindow(mainwin,1);
+    FILE *manifest=_wfopen(cutlist_result,U("rb"));
+    W folder[270];
+    copy(folder,cutlist_result,270);append(folder,U(".parts"),270);
+    char line[128],*end;
+    int count=0,loaded=0,pieces=0;
+    double thickness=0;
+    char material=0;
+    const char *error=NULL;
+    if(manifest && fgets(line,sizeof(line),manifest)){
+        long n=strtol(line,&end,10);
+        if(n>=1 && n<=MAX_PARTS && *end=='|'){
+            thickness=strtod(end+1,&end);
+            if(*end=='|' && isfinite(thickness) && thickness>0){
+                material=end[1];
+                if(material=='A' || material=='P' || material=='X')count=(int)n;
+            }
+        }
+        if(!count)error="Could not read the cut-list import result.";
+        for(int i=0;i<count;i++){
+            if(!fgets(line,sizeof(line),manifest)){error="The cut-list result is incomplete.";break;}
+            long qty=strtol(line,&end,10);
+            char *name=*end=='|'?end+1:end;
+            size_t n=0;
+            for(;name[n];n++){
+                char c=name[n];
+                if((c>='0' && c<='9') || (c>='A' && c<='Z') || (c>='a' && c<='z') || c=='-' || c=='_')continue;
+                break;
+            }
+            if(*end!='|' || !n || n>80 || (name[n]!='\r' && name[n]!='\n')){
+                error="The cut-list result has an invalid part number.";continue;
+            }
+            name[n]=0;
+            W filename[90],full[380];
+            ascii(filename,name,90);append(filename,U(".dxf"),90);
+            copy(full,folder,380);append(full,U("\\"),380);append(full,filename,380);
+            if(qty<1 || qty>MAX_ITEMS-pieces)error="The cut-list quantity exceeds the job limit.";
+            if(!error){
+                FILE *dxf=_wfopen(full,U("rb"));
+                if(!dxf)error="Could not open an imported DXF.";
+                else{
+                    Part part;
+                    error=load_dxf(dxf,&part);fclose(dxf);
+                    if(!error){
+                        part.qty=(int)qty;pieces+=part.qty;
+                        parts[loaded]=part;copy(paths[loaded],filename,260);loaded++;
+                    }
+                }
+            }
+            _wremove(full);
+        }
+    }
+    if(manifest)fclose(manifest);
+    _wremove(cutlist_result);RemoveDirectoryW(folder);
+    if(error){
+        for(int i=0;i<loaded;i++)free_part(&parts[i]);
+        message(error,1);return;
+    }
+    if(!loaded)return;
+    part_count=loaded;
+    selected_material=material=='P'?CAM_FORM_PLY:CAM_ALUMINIUM;
+    cutlist_unknown_material=material=='X';
+    SendMessageW(controls[CAM_MATERIAL],0x14e,cutlist_unknown_material?(WP)-1:(WP)selected_material,0);
+    char value[32],status_text[180];W wide[32];
+    snprintf(value,sizeof(value),"%.3f",thickness);ascii(wide,value,32);SetWindowTextW(controls[CAM_STOCK],wide);
+    CamPreset preset=cam_preset(selected_material);
+    snprintf(value,sizeof(value),"%.1f",preset.stepdown);ascii(wide,value,32);SetWindowTextW(controls[CAM_STEP],wide);
+    part_list(0);dirty();
+    snprintf(status_text,sizeof(status_text),"Imported %d DXFs and %d pieces at %.3g mm.%s",loaded,pieces,thickness,
+             cutlist_unknown_material?" Choose a supported CAM material before simulation.":"");
+    message(status_text,0);
+}
 static int apply_qty(void){
     int i=selected();
     if(i<0)return 1;
@@ -320,6 +417,7 @@ static void remove_part(void){
     if(i<0)return;
     free_part(&parts[i]);
     part_count--;
+    if(!part_count)cutlist_unknown_material=0;
     if(i<part_count){
         memmove(&parts[i],&parts[i+1],(size_t)(part_count-i)*sizeof(Part));
         memmove(&paths[i],&paths[i+1],(size_t)(part_count-i)*sizeof(paths[0]));
@@ -416,6 +514,7 @@ static void finish_job(void){
 static int prepare_cam(void){
     if(!valid || !show_sheet)return 0;
     clear_cam();
+    if(cutlist_unknown_material){message("This cut-list material has no CAM preset. Choose the intended preset in Nest before simulating.",1);return 0;}
     cam_settings.material=selected_material;
     if(!input(CAM_STOCK,&cam_settings.stock) || !input(CAM_THROUGH,&cam_settings.breakthrough) ||
        !input(CAM_TOOL,&cam_settings.diameter) || !input(CAM_STEP,&cam_settings.stepdown)){
@@ -745,6 +844,8 @@ static void workflow_controls(void){
     int parts=workflow==FLOW_PARTS,nesting=workflow==FLOW_NEST,sending=workflow==FLOW_SEND;
     if(workflow>=FLOW_SIMULATE && !valid){workflow=FLOW_NEST;workflow_controls();return;}
     for(int id=ADD;id<=REMOVE_PART;id++)ShowWindow(controls[id],parts?5:0);
+    ShowWindow(controls[IMPORT_CUTLIST],parts?5:0);
+    EnableWindow(controls[IMPORT_CUTLIST],!part_count && !extras);
     for(int id=WIDTH;id<RUN;id++)ShowWindow(controls[id],nesting?5:0);
     ShowWindow(controls[RUN],nesting && valid?5:0);
     for(int id=CAM_MATERIAL;id<=CAM_STEP;id++)ShowWindow(controls[id],nesting?5:0);
@@ -998,12 +1099,13 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             if(w==PARTS || w==SHEETS){((MeasureItem *)l)->height=24;return 1;}break;
         case 0x2b: /* WM_DRAWITEM */
             if(w==PARTS || w==SHEETS){draw_part_row((const DrawItem *)l);return 1;}
-            if(w>=ADD && w<=FLOW_NEXT){draw_action((const DrawItem *)l);return 1;}break;
+            if(w>=ADD && w<=IMPORT_CUTLIST){draw_action((const DrawItem *)l);return 1;}break;
         case WM_GETMINMAXINFO:{
             MinMax *m=(MinMax *)l;m->minTrack=(XY){965,733};return 0;
         }
         case WM_SIZE:position((int)(l&65535),(int)((l>>16)&65535));return 0;
         case 275: /* WM_TIMER */
+            if(w==3 && cutlist_process && WaitForSingleObject(cutlist_process,0)==0){finish_cutlist();return 0;}
             if(w==2 && sim_visible && sim_playing){sim_frame();return 0;}
             if(w==1 && worker){
                 if(WaitForSingleObject(worker,0)==0){finish_job();return 0;}
@@ -1047,6 +1149,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             if(id==PARTS && notification==1){show_sheet=0;SendMessageW(controls[SHEETS],LB_SETCURSEL,(WP)-1,0);synchronize();update_preview();return 0;}
             if(notification==0x300 && id>=WIDTH && id<=GAP && valid){dirty();return 0;}
             if(id==CAM_MATERIAL && notification==1){
+                cutlist_unknown_material=0;
                 selected_material=SendMessageW(controls[CAM_MATERIAL],0x147,0,0)==1?CAM_FORM_PLY:CAM_ALUMINIUM;
                 CamPreset preset=cam_preset(selected_material);
                 W value[20];char text[20];
@@ -1061,6 +1164,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             if(notification!=0)return 0;
             switch(id){
                 case ADD:open_file();break;
+                case IMPORT_CUTLIST:start_cutlist();break;
                 case APPLY:if(apply_qty())message("Quantity applied.",0);break;
                 case REMOVE_PART:remove_part();break;
                 case ROTATE:dirty();break;
@@ -1095,6 +1199,7 @@ static void build_ui(void){
     parts_labels[0]=label(U("DXF parts"),20,75,170);
     SendMessageW(parts_labels[0],48,(WP)heading,1);
     button(U("Add DXFs..."),ADD,217,69,125);
+    button(U("Import Cut List..."),IMPORT_CUTLIST,20,285,322);
     control(U("LISTBOX"),U(""),PARTS,20,106,322,132,TAB|0x00200151u,0);
     parts_labels[1]=label(U("Qty"),20,250,30);edit(U(""),QTY,54,246,62);
     button(U("Apply"),APPLY,123,244,78);button(U("Remove"),REMOVE_PART,240,244,102);

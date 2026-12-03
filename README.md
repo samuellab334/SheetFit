@@ -4,6 +4,10 @@ SheetFit is a Windows x64 desktop application for DXF nesting, NC generation, an
 
 Download `SheetFit.exe` from GitHub Releases and keep it in a folder you can write to. Starting with 1.32, SheetFit checks this repository's latest stable release at startup. Starting with 1.34, SheetFit asks before downloading a newer build. If you accept, it verifies the SHA-256 digest supplied by GitHub and replaces the existing executable after SheetFit closes. Starting with 1.43, accepting an update lets SheetFit close and reopen automatically after the verified download installs.
 
+## Import a cut list
+
+Start with an empty Parts list and choose **Import Cut List**. Select a ZIP or extracted project folder with a supported Sheet Metal Order List PDF and matching DXFs, then choose one thickness and material group. SheetFit uses the Total Qty column. The importer supports the positioned-text PDF layout used by the supplied project format.
+
 ## Build and release
 
 On x86-64 Linux or WSL with Python 3, GCC, and GNU binutils with the i386pep target, run `python3 build.py`. For a release, update `SHEETFIT_VERSION` in `update.h`, then publish a stable GitHub release tagged with `v` followed by the version (for example, `v1.32`). Attach the built executable as `SheetFit.exe`.

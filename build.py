@@ -21,7 +21,7 @@ LIBRARIES = {
     "CFGMGR32.dll": "CM_Get_Device_Interface_List_SizeW CM_Get_Device_Interface_ListW",
     "WINUSB.dll": "WinUsb_Initialize WinUsb_QueryInterfaceSettings WinUsb_QueryPipe WinUsb_Free WinUsb_ControlTransfer WinUsb_SetPipePolicy WinUsb_WritePipe WinUsb_ReadPipe",
     "COMCTL32.dll": "InitCommonControlsEx",
-    "KERNEL32.dll": "GetLastError CreateThread WaitForSingleObject QueryPerformanceCounter QueryPerformanceFrequency GetModuleHandleW ExitProcess CreateFileW CloseHandle MoveFileExW WriteFile ReadFile PeekNamedPipe Sleep GetModuleFileNameW GetSystemDirectoryW GetCurrentProcessId CreateProcessW",
+    "KERNEL32.dll": "GetLastError GetTempPathW GetTempFileNameW RemoveDirectoryW CreateThread WaitForSingleObject QueryPerformanceCounter QueryPerformanceFrequency GetModuleHandleW ExitProcess CreateFileW CloseHandle MoveFileExW WriteFile ReadFile PeekNamedPipe Sleep GetModuleFileNameW GetSystemDirectoryW GetCurrentProcessId CreateProcessW",
     "USER32.dll": """CreatePopupMenu AppendMenuW DestroyMenu TrackPopupMenu GetWindowRect DrawFocusRect DrawTextW GetFocus ScreenToClient SetCapture SetFocus ReleaseCapture SetTimer KillTimer RegisterClassExW CreateWindowExW DefWindowProcW ShowWindow
         UpdateWindow GetMessageW TranslateMessage DispatchMessageW PostQuitMessage
         LoadCursorW LoadIconW SendMessageW SetWindowTextW GetWindowTextW EnableWindow MoveWindow
@@ -39,9 +39,10 @@ def run(*args):
     return subprocess.check_output(args, cwd=WORK, text=True)
 
 objects = []
-(WORK / "update_script.inc").write_text("\n".join(
-    "u" + json.dumps(line) for line in (ROOT / "update.ps1").read_text().splitlines(keepends=True)
-) + "\n")
+for script in ("update", "cutlist"):
+    (WORK / (script + "_script.inc")).write_text("\n".join(
+        "u" + json.dumps(line) for line in (ROOT / (script + ".ps1")).read_text().splitlines(keepends=True)
+    ) + "\n")
 for source in ["nest", "nc_check", "cam", "sim", "sim_render", "offline_send", "router_usb", "update", "win"]:
     obj = source + ".o"
     run("gcc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-mabi=ms",

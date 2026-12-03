@@ -39,12 +39,54 @@ static void base64(W *out,const W *text,size_t length){
     }
     *out=0;
 }
-void check_for_update(void){
-    W path[1024],powershell[1024],digits[10];
-    unsigned length=GetModuleFileNameW(NULL,path,1024);
+static void *launch_powershell(const W *script,size_t length){
+    W powershell[1024];
     unsigned directory=GetSystemDirectoryW(powershell,1024);
-    if(!length || length>=1024 || !directory || directory>=960)return;
+    if(!directory || directory>=960)return NULL;
     *append(powershell+directory,u"\\WindowsPowerShell\\v1.0\\powershell.exe")=0;
+    size_t encoded=4*((2*length+2)/3);
+    if(encoded>=32000)return NULL;
+    W *command=malloc((encoded+80)*sizeof(*command));
+    if(!command)return NULL;
+    W *argument=append(command,u"powershell.exe -NoProfile -NonInteractive -EncodedCommand ");
+    base64(argument,script,length);
+    Startup startup={.size=sizeof(startup)};
+    Process process={0};
+    int started=CreateProcessW(powershell,command,NULL,NULL,0,0x08000000u,NULL,NULL,&startup,&process);
+    free(command);
+    if(!started)return NULL;
+    CloseHandle(process.thread);
+    return process.process;
+}
+static W *quote(W *out,const W *path){
+    *out++='\'';
+    while(*path){
+        *out++=*path;
+        if(*path++=='\'')*out++='\'';
+    }
+    *out++='\'';
+    return out;
+}
+void *start_cutlist_import(const uint16_t *path){
+    static const W importer[]=
+#include "cutlist_script.inc"
+    ;
+    size_t n=0;
+    while(path[n])n++;
+    W *script=malloc(sizeof(importer)+(2*n+64)*sizeof(W));
+    if(!script)return NULL;
+    W *end=append(script,importer);
+    end=append(end,u"\nImport-CutList ");
+    end=quote(end,path);
+    end=append(end,u" 100 2000\n");
+    void *process=launch_powershell(script,(size_t)(end-script));
+    free(script);
+    return process;
+}
+void check_for_update(void){
+    W path[1024],digits[10];
+    unsigned length=GetModuleFileNameW(NULL,path,1024);
+    if(!length || length>=1024)return;
     W *script=malloc(sizeof(updater)+4600);
     if(!script)return;
     W *end=append(script,updater);
@@ -59,19 +101,7 @@ void check_for_update(void){
     do { digits[n++]=(W)('0'+pid%10);pid/=10; } while(pid);
     while(n)*end++=digits[--n];
     end=append(end,u" '" SHEETFIT_VERSION u"'\n");
-    size_t encoded=4*((2*(size_t)(end-script)+2)/3);
-    if(encoded<32000){
-        W *command=malloc((encoded+80)*sizeof(*command));
-        if(command){
-            W *argument=append(command,u"powershell.exe -NoProfile -NonInteractive -EncodedCommand ");
-            base64(argument,script,(size_t)(end-script));
-            Startup startup={.size=sizeof(startup)};
-            Process process={0};
-            if(CreateProcessW(powershell,command,NULL,NULL,0,0x08000000u,NULL,NULL,&startup,&process)){
-                CloseHandle(process.thread);CloseHandle(process.process);
-            }
-            free(command);
-        }
-    }
+    void *process=launch_powershell(script,(size_t)(end-script));
+    if(process)CloseHandle(process);
     free(script);
 }
