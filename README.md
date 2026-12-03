@@ -8,6 +8,10 @@ Download `SheetFit.exe` from GitHub Releases and keep it in a folder you can wri
 
 Start with an empty Parts list and choose **Import Cut List**. Select a ZIP or extracted project folder with a supported Sheet Metal Order List PDF and matching DXFs, then choose one thickness and material group or **Import All**. With Import All, use the group selector to nest and review each group separately. SheetFit retains the nests while the window is open. SheetFit uses the Total Qty column. The importer supports the positioned-text PDF layout used by the supplied project format.
 
+## Stock Order
+
+After importing a cut list, open **Stock Order** to compare sheet counts for 1200 x 2400 mm and 1500 x 3000 mm. Each count uses one size for the entire material and thickness group. Estimates use a zero part gap for steel and aluminium up to 6 mm and retain the configured part gap for router materials. The sheet border applies to both.
+
 ## Build and release
 
 On x86-64 Linux or WSL with Python 3, GCC, and GNU binutils with the i386pep target, run `python3 build.py`. For a release, update `SHEETFIT_VERSION` in `update.h`, then publish a stable GitHub release tagged with `v` followed by the version (for example, `v1.32`). Attach the built executable as `SheetFit.exe`.

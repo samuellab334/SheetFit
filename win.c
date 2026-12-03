@@ -81,7 +81,7 @@ enum { ADD=100, PARTS, QTY, APPLY, REMOVE_PART, WIDTH, HEIGHT, MARGIN, GAP,
        RUN, PREV, NEXT, STOCK, SAVE, CAM_MATERIAL, CAM_STOCK, CAM_THROUGH, CAM_TOOL,
        CAM_STEP, CAM_SAVE, SIM_PLAY, SIM_RESTART, SIM_SPEED,
        SIM_VIEW, SIM_CLAMP, SIM_HEIGHT, SIM_CLEAR, SIM_SEND_OFFLINE, SIM_AMC_TEST, SIM_ROUTER,
-       FLOW_PARTS, FLOW_NEST, FLOW_SIMULATE, FLOW_SEND, FLOW_NEXT, IMPORT_CUTLIST, CUTLIST_GROUP };
+       FLOW_PARTS, FLOW_NEST, FLOW_SIMULATE, FLOW_SEND, FLOW_NEXT, IMPORT_CUTLIST, CUTLIST_GROUP, FLOW_ORDER, ORDER_RUN, ORDER_RESULTS };
 enum { WM_DESTROY=2, WM_SIZE=5, WM_PAINT=15, WM_GETMINMAXINFO=36,
        WM_COMMAND=273, WM_DROPFILES=563, LB_ADDSTRING=384, LB_SETCURSEL=390,
        LB_GETCURSEL=392, LB_RESETCONTENT=388, EM_SETLIMITTEXT=197,
@@ -92,7 +92,7 @@ enum { WM_DESTROY=2, WM_SIZE=5, WM_PAINT=15, WM_GETMINMAXINFO=36,
 #define RGB(r,g,b) ((DWORD)((r)|((g)<<8)|((b)<<16)))
 #define PATHSIZE 32768
 static const W *title=U("SheetFit");
-static H instance,mainwin,view,font,heading,brand,status,page_label,controls[CUTLIST_GROUP+1];
+static H instance,mainwin,view,font,heading,brand,status,page_label,controls[ORDER_RESULTS+1];
 static H paper_brush,field_brush;
 static const DWORD ink=RGB(24,42,57),muted=RGB(78,101,119),paper=RGB(255,255,255);
 static const DWORD field=RGB(241,246,249),accent=RGB(0,101,96);
@@ -118,9 +118,14 @@ typedef struct {
     Settings setup;
     CamMaterial material;
     int count,sheet,valid,unknown,rotate,legacy;
+    double thickness;
+    char stock_material;
 } CutGroup;
 static CutGroup *cut_groups[MAX_CUT_GROUPS];
 static int cut_group_count,active_group=-1,restoring_group;
+static H order_worker,order_title,order_note;
+static int order_return=FLOW_PARTS,order_count;
+static struct { int sheets[2],laser; const char *error[2]; Settings setup; } order[MAX_CUT_GROUPS];
 static int cam_sheet=-1;
 static CamSim simulation;
 static SimImage sim_image;
@@ -406,13 +411,13 @@ static void finish_cutlist(void){
             double thickness=*end=='|'?strtod(end+1,&end):0;
             char material=*end=='|'?end[1]:0;
             if(count<1 || count>MAX_PARTS || !isfinite(thickness) || thickness<=0 ||
-               (material!='A' && material!='P' && material!='X') || end[2]!='|'){
+               (material!='A' && material!='P' && material!='S' && material!='X') || end[2]!='|'){
                 error="Could not read the cut-list group.";break;
             }
             CutGroup *batch=calloc(1,sizeof(*batch));
             if(!batch){error="Out of memory importing cut-list groups.";break;}
             cut_groups[cut_group_count++]=batch;
-            batch->material=material=='P'?CAM_FORM_PLY:CAM_ALUMINIUM;batch->unknown=material=='X';
+            batch->material=material=='P'?CAM_FORM_PLY:CAM_ALUMINIUM;batch->unknown=material=='X' || material=='S';batch->thickness=thickness;batch->stock_material=material;
             char *label=end+3;
             label[strcspn(label,"\r\n")]=0;
             char text[128];
@@ -482,10 +487,6 @@ static void finish_cutlist(void){
     for(int i=0;i<cut_group_count;i++)SendMessageW(controls[CUTLIST_GROUP],0x143,0,(LP)cut_groups[i]->name);
     SendMessageW(controls[CUTLIST_GROUP],0x14e,0,0);
     load_cut_group(0);
-    if(cut_group_count==1){
-        free_cut_group(cut_groups[0]);cut_group_count=0;active_group=-1;
-        SendMessageW(controls[CUTLIST_GROUP],0x14b,0,0);update_preview();
-    }
     char status_text[128];
     snprintf(status_text,sizeof(status_text),"Imported %d DXFs and %d pieces across %d material groups.",
              total_dxfs,total_pieces,cut_group_count?cut_group_count:1);
@@ -713,7 +714,7 @@ static void draw_part_row(const DrawItem *row){
     if(row->state&16)DrawFocusRect(row->dc,&row->r);
 }
 static void draw_action(const DrawItem *row){
-    int primary=row->id==FLOW_NEXT || row->id==(UINT)workflow || row->id==SIM_ROUTER;
+    int primary=row->id==FLOW_NEXT || row->id==(UINT)workflow || row->id==SIM_ROUTER || row->id==ORDER_RUN;
     int disabled=(row->state&4)!=0,pressed=(row->state&1)!=0;
     DWORD bg=disabled?field:primary?(pressed?RGB(0,78,74):accent):
         pressed?RGB(216,228,235):RGB(232,240,245);
@@ -934,10 +935,16 @@ static int has_current_simulation(void){
 static void workflow_controls(void){
     if(!controls[FLOW_NEXT])return;
     int parts=workflow==FLOW_PARTS,nesting=workflow==FLOW_NEST,sending=workflow==FLOW_SEND;
-    if(workflow>=FLOW_SIMULATE && !valid){workflow=FLOW_NEST;workflow_controls();return;}
+    int ordering=workflow==FLOW_ORDER;
+    if(workflow>=FLOW_SIMULATE && workflow<=FLOW_SEND && !valid){workflow=FLOW_NEST;workflow_controls();return;}
     for(int id=ADD;id<=REMOVE_PART;id++)ShowWindow(controls[id],parts?5:0);
     ShowWindow(controls[IMPORT_CUTLIST],parts?5:0);
-    ShowWindow(controls[CUTLIST_GROUP],cut_group_count>1?5:0);
+    ShowWindow(controls[CUTLIST_GROUP],cut_group_count>1 && !ordering?5:0);
+    ShowWindow(controls[ORDER_RUN],ordering?5:0);
+    ShowWindow(controls[ORDER_RESULTS],ordering?5:0);
+    ShowWindow(order_title,ordering?5:0);ShowWindow(order_note,ordering?5:0);
+    ShowWindow(view,ordering?0:5);ShowWindow(page_label,ordering?0:5);
+    ShowWindow(camera_label,ordering?0:5);ShowWindow(stage_heading,ordering?0:5);
     EnableWindow(controls[ADD],!cut_group_count);
     EnableWindow(controls[IMPORT_CUTLIST],!part_count && !extras && !cut_group_count);
     for(int id=WIDTH;id<RUN;id++)ShowWindow(controls[id],nesting?5:0);
@@ -957,7 +964,7 @@ static void workflow_controls(void){
                        sending?U("Review this sheet"):U("Cut simulation"));
     SetWindowTextW(controls[FLOW_NEXT],parts?U("Continue to Nest"):nesting?
         (valid?U("Continue to Simulate"):U("Run Nest")):U("Continue to Send"));
-    ShowWindow(controls[FLOW_NEXT],sending?0:5);
+    ShowWindow(controls[FLOW_NEXT],sending || ordering?0:5);
     EnableWindow(controls[FLOW_NEXT],parts?part_count>0:nesting?part_count>0:sim_visible);
     EnableWindow(controls[FLOW_NEST],part_count>0);
     EnableWindow(controls[FLOW_SIMULATE],valid);
@@ -970,6 +977,8 @@ static void workflow_controls(void){
 }
 static void set_workflow(int next){
     if(next==workflow)return;
+    if(workflow==FLOW_ORDER)workflow=order_return;
+    if(next==workflow){workflow_controls();return;}
     if(next==FLOW_PARTS && !apply_qty())return;
     if(next==FLOW_NEST && workflow==FLOW_PARTS && !apply_qty())return;
     if(next==FLOW_NEST && !part_count)return;
@@ -1003,6 +1012,89 @@ static void advance_workflow(void){
     else if(workflow<FLOW_SEND)set_workflow(workflow+1);
 }
 
+static int laser_stock(const CutGroup *group){
+    return group->stock_material=='S' || (group->stock_material=='A' && group->thickness<=6);
+}
+static DWORD estimate_stock(void *unused){
+    (void)unused;
+    Nest *result=malloc(sizeof(*result));
+    for(int i=0;i<order_count;i++){
+        const CutGroup *group=cut_groups[i];
+        const Part *source=i==active_group?parts:group->parts;
+        int count=i==active_group?part_count:group->count;
+        for(int size=0;size<2;size++){
+            if(!result){order[i].error[size]="out of memory";continue;}
+            if(!count)continue;
+            Settings stock=order[i].setup;
+            stock.width=size?3000:2400;stock.height=size?1500:1200;
+            int bad=-1;
+            order[i].error[size]=pack(source,count,&stock,result,&bad);
+            if(!order[i].error[size])order[i].sheets[size]=result->sheets;
+        }
+    }
+    free(result);
+    return 0;
+}
+static void stock_order_finished(void){
+    extern BOOL CloseHandle(H);
+    CloseHandle(order_worker);order_worker=NULL;KillTimer(mainwin,4);
+    for(int id=ADD;id<=ORDER_RUN;id++)EnableWindow(controls[id],1);
+    SendMessageW(controls[ORDER_RESULTS],LB_RESETCONTENT,0,0);
+    SendMessageW(controls[ORDER_RESULTS],LB_ADDSTRING,0,(LP)U("Material and thickness\t1200 x 2400\t1500 x 3000\tProcess / gap"));
+    for(int i=0;i<order_count;i++){
+        W row[260],cells[128];char text[128],a[24],b[24];
+        if(order[i].error[0])strcpy(a,"Can't nest");else snprintf(a,sizeof(a),"%d",order[i].sheets[0]);
+        if(order[i].error[1])strcpy(b,"Can't nest");else snprintf(b,sizeof(b),"%d",order[i].sheets[1]);
+        copy(row,cut_groups[i]->name,260);
+        snprintf(text,sizeof(text),"\t%s\t%s\t%s",a,b,order[i].laser?"Laser / 0 mm":"Router");
+        ascii(cells,text,128);append(row,cells,260);
+        SendMessageW(controls[ORDER_RESULTS],LB_ADDSTRING,0,(LP)row);
+    }
+    workflow_controls();
+    message("Sheet counts are estimates. Each size column is a separate stock choice.",0);
+}
+static void calculate_stock_order(void){
+    if(!cut_group_count){message("Import a material cut list first, using Import All to include the whole job.",0);return;}
+    memset(order,0,sizeof(order));
+    order_count=cut_group_count;
+    for(int i=0;i<order_count;i++){
+        CutGroup *g=cut_groups[i];
+        Settings cfg={0};
+        if(i==active_group){
+            if(!input(MARGIN,&cfg.margin) || !input(GAP,&cfg.gap)){
+                message("Check the border and part gap for the current group.",1);return;
+            }
+            cfg.rotate=SendMessageW(controls[ROTATE],BM_GETCHECK,0,0)==1;
+        }else{
+            char margin[48],gap[48];
+            for(int c=0;c<48;c++){margin[c]=(char)g->input[2][c];gap[c]=(char)g->input[3][c];}
+            char *end_margin,*end_gap;
+            cfg.margin=strtod(margin,&end_margin);cfg.gap=strtod(gap,&end_gap);
+            if(end_margin==margin || end_gap==gap || *end_margin || *end_gap ||
+               !isfinite(cfg.margin) || !isfinite(cfg.gap) || cfg.margin<0 || cfg.gap<0){
+                message("Check the border and part gap for each group before estimating stock.",1);return;
+            }
+            cfg.rotate=g->rotate==1;
+        }
+        order[i].laser=laser_stock(g);
+        if(order[i].laser)cfg.gap=0;
+        order[i].setup=cfg;
+    }
+    if(!SetTimer(mainwin,4,100,NULL)){message("Could not start stock estimates.",1);return;}
+    order_worker=CreateThread(NULL,2*1024*1024,estimate_stock,NULL,0,NULL);
+    if(!order_worker){KillTimer(mainwin,4);message("Could not start stock estimates.",1);return;}
+    for(int id=ADD;id<=ORDER_RUN;id++)EnableWindow(controls[id],0);
+    SendMessageW(controls[ORDER_RESULTS],LB_RESETCONTENT,0,0);
+    message("Calculating both sheet sizes for each material group...",0);
+}
+static void show_stock_order(void){
+    if(workflow==FLOW_ORDER)return;
+    if(!apply_qty())return;
+    order_return=workflow;workflow=FLOW_ORDER;pause_simulation();
+    workflow_controls();
+    if(cut_group_count)calculate_stock_order();
+    else message("Import a material cut list first, using Import All to include the whole job.",0);
+}
 static void send_offline_simulation(int multicam){
     if(!sim_visible || simulation.count<2)return;
     pause_simulation();
@@ -1151,6 +1243,8 @@ static void position(int width,int height){
     int preview_top=workflow==FLOW_SIMULATE && sim_visible?176:103;
     MoveWindow(view,377,preview_top,width-397,height-preview_top-85,1);
     MoveWindow(status,20,height-32,width-40,22,1);
+    MoveWindow(controls[ORDER_RUN],width-158,70,138,30,1);
+    MoveWindow(controls[ORDER_RESULTS],20,141,width-40,height-198,1);
     MoveWindow(page_label,377,height-64,width-738,25,1);
     MoveWindow(controls[PREV],width-365,height-70,52,32,1);
     MoveWindow(controls[NEXT],width-307,height-70,52,32,1);
@@ -1193,12 +1287,13 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             if(w==PARTS || w==SHEETS){((MeasureItem *)l)->height=24;return 1;}break;
         case 0x2b: /* WM_DRAWITEM */
             if(w==PARTS || w==SHEETS){draw_part_row((const DrawItem *)l);return 1;}
-            if(w>=ADD && w<=IMPORT_CUTLIST){draw_action((const DrawItem *)l);return 1;}break;
+            if(w>=ADD && w<=ORDER_RUN){draw_action((const DrawItem *)l);return 1;}break;
         case WM_GETMINMAXINFO:{
             MinMax *m=(MinMax *)l;m->minTrack=(XY){965,733};return 0;
         }
         case WM_SIZE:position((int)(l&65535),(int)((l>>16)&65535));return 0;
         case 275: /* WM_TIMER */
+            if(w==4 && order_worker && WaitForSingleObject(order_worker,0)==0){stock_order_finished();return 0;}
             if(w==3 && cutlist_process && WaitForSingleObject(cutlist_process,0)==0){finish_cutlist();return 0;}
             if(w==2 && sim_visible && sim_playing){sim_frame();return 0;}
             if(w==1 && worker){
@@ -1214,7 +1309,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             }
             return 0;
         case WM_DESTROY:
-            if(worker){ExitProcess(0);return 0;}
+            if(worker || order_worker){ExitProcess(0);return 0;}
             clear_cam();
             for(int i=0;i<part_count;i++)free_part(&parts[i]);
             for(int i=0;i<cut_group_count;i++)free_cut_group(cut_groups[i]);
@@ -1223,7 +1318,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             DeleteObject(paper_brush);DeleteObject(field_brush);DeleteObject(simulation_toolbar_brush);
             PostQuitMessage(0);return 0;
         case WM_DROPFILES:{
-            if(worker || cut_group_count){DragFinish((H)w);return 0;}
+            if(worker || order_worker || cut_group_count){DragFinish((H)w);return 0;}
             H drop=(H)w;UINT count=DragQueryFileW(drop,0xffffffffu,NULL,0);
             for(UINT i=0;i<count;i++)if(DragQueryFileW(drop,i,path,PATHSIZE))add_file(path);
             DragFinish(drop);return 0;
@@ -1235,7 +1330,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             }
             break;
         case WM_COMMAND:{
-            if(worker || restoring_group)return 0;
+            if(worker || order_worker || restoring_group)return 0;
             int id=(int)(w&65535),notification=(int)((w>>16)&65535);
             if(id==SHEETS && notification==1 && valid){
                 int i=(int)SendMessageW(controls[SHEETS],LB_GETCURSEL,0,0);
@@ -1278,6 +1373,8 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
                 case SIM_SEND_OFFLINE:send_offline_simulation(0);break;
                 case SIM_AMC_TEST:send_offline_simulation(1);break;
                 case SIM_ROUTER:send_current_job();break;
+                case FLOW_ORDER:show_stock_order();break;
+                case ORDER_RUN:calculate_stock_order();break;
                 case FLOW_PARTS:case FLOW_NEST:case FLOW_SIMULATE:case FLOW_SEND:set_workflow(id);break;
                 case FLOW_NEXT:advance_workflow();break;
                 case SIM_PLAY:toggle_playback();break;
@@ -1327,6 +1424,12 @@ static void build_ui(void){
     button(U("Parts"),FLOW_PARTS,377,15,104);button(U("Nest"),FLOW_NEST,487,15,104);
     button(U("Simulate"),FLOW_SIMULATE,597,15,104);button(U("Send"),FLOW_SEND,707,15,104);
     button(U("Continue to Nest"),FLOW_NEXT,20,0,322);
+    button(U("Stock Order"),FLOW_ORDER,817,15,108);
+    order_title=label(U("Stock Order"),20,74,300);SendMessageW(order_title,48,(WP)heading,1);
+    order_note=label(U("Compare sheet counts by size. Each column assumes that size is used for the entire group."),24,116,820);
+    control(U("LISTBOX"),U(""),ORDER_RESULTS,20,141,900,350,TAB|0x00200081u,0);
+    const int tabs[]={158,242,326};SendMessageW(controls[ORDER_RESULTS],0x192,3,(LP)tabs);
+    button(U("Recalculate"),ORDER_RUN,797,70,138);
     send_info=control(U("STATIC"),U("Choose the selected sheet for transfer, or save its NC file for ToolPath."),0,20,78,322,40,0,0);
     control(U("COMBOBOX"),U(""),CAM_MATERIAL,377,64,126,180,TAB|3|0x00200000u,0);
     SendMessageW(controls[CAM_MATERIAL],0x143,0,(LP)U("Aluminium"));

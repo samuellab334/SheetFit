@@ -125,7 +125,8 @@ function Import-CutList($Output,[int]$Capacity,[int]$Pieces) {
         foreach ($group in $groups) {
             $part=$group.Group[0]
             $material = if ($part.Material -match '^Alumini?um\b') { 'A' }
-                        elseif ($part.Material -match '^Form[- ]?Ply\b') { 'P' } else { 'X' }
+                        elseif ($part.Material -match '^Form[- ]?Ply\b') { 'P' }
+                        elseif ($part.Material -match '\bsteel\b') { 'S' } else { 'X' }
             $label=$part.Material -replace '[\x00-\x1f|]',' '
             $manifest+=('{0}|{1}|{2}|{3}' -f $group.Count,$part.Thickness.ToString([cultureinfo]::InvariantCulture),$material,$label)
             foreach ($row in $group.Group) {
