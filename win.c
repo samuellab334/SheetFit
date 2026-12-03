@@ -123,8 +123,9 @@ typedef struct {
 } CutGroup;
 static CutGroup *cut_groups[MAX_CUT_GROUPS];
 static int cut_group_count,active_group=-1,restoring_group;
-static H order_worker,order_title,order_note;
-static int order_return=FLOW_PARTS,order_count;
+static H order_worker,order_title,order_note,order_bar;
+static int order_return=FLOW_PARTS,order_count,order_cached;
+static int order_group_index,order_progress_value,order_last_percent;
 static struct { int sheets[2],laser; const char *error; Settings setup; } order[MAX_CUT_GROUPS];
 static int cam_sheet=-1;
 static CamSim simulation;
@@ -301,7 +302,7 @@ static void add_file(const W *filename){
     }
     parts[part_count]=part;
     copy(paths[part_count],name,260);
-    part_count++;
+    part_count++;order_cached=0;
     part_list(part_count-1);
     dirty();
     message("DXF added. Set its quantity or run the nest.",0);
@@ -484,6 +485,7 @@ static void finish_cutlist(void){
         cut_group_count=0;message(error,1);return;
     }
     if(!cut_group_count)return;
+    order_cached=0;
     for(int i=0;i<cut_group_count;i++)SendMessageW(controls[CUTLIST_GROUP],0x143,0,(LP)cut_groups[i]->name);
     SendMessageW(controls[CUTLIST_GROUP],0x14e,0,0);
     load_cut_group(0);
@@ -500,7 +502,7 @@ static int apply_qty(void){
         message("Enter a whole quantity from 1 to 2,000.",1);return 0;
     }
     if(parts[i].qty!=(int)qty){
-        parts[i].qty=(int)qty;part_list(i);dirty();
+        parts[i].qty=(int)qty;order_cached=0;part_list(i);dirty();
     }
     return 1;
 }
@@ -508,7 +510,7 @@ static void remove_part(void){
     int i=selected();
     if(i<0)return;
     free_part(&parts[i]);
-    part_count--;
+    part_count--;order_cached=0;
     if(!part_count)cutlist_unknown_material=0;
     if(i<part_count){
         memmove(&parts[i],&parts[i+1],(size_t)(part_count-i)*sizeof(Part));
@@ -943,6 +945,7 @@ static void workflow_controls(void){
     ShowWindow(controls[ORDER_RUN],ordering?5:0);
     ShowWindow(controls[ORDER_RESULTS],ordering?5:0);
     ShowWindow(order_title,ordering?5:0);ShowWindow(order_note,ordering?5:0);
+    ShowWindow(order_bar,ordering && order_worker?5:0);
     ShowWindow(view,ordering?0:5);ShowWindow(page_label,ordering?0:5);
     ShowWindow(camera_label,ordering?0:5);ShowWindow(stage_heading,ordering?0:5);
     EnableWindow(controls[ADD],!cut_group_count);
@@ -1015,19 +1018,25 @@ static void advance_workflow(void){
 static int laser_stock(const CutGroup *group){
     return group->stock_material=='S' || (group->stock_material=='A' && group->thickness<=6);
 }
+static void stock_order_progress(int phase){
+    __atomic_store_n(&order_progress_value,(order_group_index*100+phase)/order_count,__ATOMIC_RELEASE);
+}
 static DWORD estimate_stock(void *unused){
     (void)unused;
     for(int i=0;i<order_count;i++){
         const CutGroup *group=cut_groups[i];
         const Part *source=i==active_group?parts:group->parts;
         int count=i==active_group?part_count:group->count;
+        order_group_index=i;
         order[i].error=stock_order(source,count,&order[i].setup,order[i].laser,order[i].sheets);
+        stock_order_progress(100);
     }
     return 0;
 }
 static void stock_order_finished(void){
     extern BOOL CloseHandle(H);
     CloseHandle(order_worker);order_worker=NULL;KillTimer(mainwin,4);
+    order_cached=1;
     for(int id=ADD;id<=ORDER_RUN;id++)EnableWindow(controls[id],1);
     SendMessageW(controls[ORDER_RESULTS],LB_RESETCONTENT,0,0);
     SendMessageW(controls[ORDER_RESULTS],LB_ADDSTRING,0,(LP)U("Material and thickness\t1200 x 2400\t1500 x 3000\tProcess / gap"));
@@ -1045,6 +1054,7 @@ static void stock_order_finished(void){
 }
 static void calculate_stock_order(void){
     if(!cut_group_count){message("Import a material cut list first, using Import All to include the whole job.",0);return;}
+    order_cached=0;
     memset(order,0,sizeof(order));
     order_count=cut_group_count;
     for(int i=0;i<order_count;i++){
@@ -1068,13 +1078,16 @@ static void calculate_stock_order(void){
         }
         order[i].laser=laser_stock(g);
         if(order[i].laser)cfg.gap=0;
+        cfg.progress=stock_order_progress;
         order[i].setup=cfg;
     }
     if(!SetTimer(mainwin,4,100,NULL)){message("Could not start stock estimates.",1);return;}
+    order_progress_value=order_last_percent=0;
     order_worker=CreateThread(NULL,2*1024*1024,estimate_stock,NULL,0,NULL);
     if(!order_worker){KillTimer(mainwin,4);message("Could not start stock estimates.",1);return;}
     for(int id=ADD;id<=ORDER_RUN;id++)EnableWindow(controls[id],0);
     SendMessageW(controls[ORDER_RESULTS],LB_RESETCONTENT,0,0);
+    SendMessageW(order_bar,1026,0,0);ShowWindow(order_bar,5);
     message("Comparing stock combinations for each material group...",0);
 }
 static void show_stock_order(void){
@@ -1082,7 +1095,8 @@ static void show_stock_order(void){
     if(!apply_qty())return;
     order_return=workflow;workflow=FLOW_ORDER;pause_simulation();
     workflow_controls();
-    if(cut_group_count)calculate_stock_order();
+    if(order_cached)message("Recommended quantities to buy. Plans are ranked by total sheet area.",0);
+    else if(cut_group_count)calculate_stock_order();
     else message("Import a material cut list first, using Import All to include the whole job.",0);
 }
 static void send_offline_simulation(int multicam){
@@ -1234,6 +1248,7 @@ static void position(int width,int height){
     MoveWindow(view,377,preview_top,width-397,height-preview_top-85,1);
     MoveWindow(status,20,height-32,width-40,22,1);
     MoveWindow(controls[ORDER_RUN],width-158,70,138,30,1);
+    MoveWindow(order_bar,20,104,width-40,9,1);
     MoveWindow(controls[ORDER_RESULTS],20,141,width-40,height-198,1);
     MoveWindow(page_label,377,height-64,width-738,25,1);
     MoveWindow(controls[PREV],width-365,height-70,52,32,1);
@@ -1283,7 +1298,17 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
         }
         case WM_SIZE:position((int)(l&65535),(int)((l>>16)&65535));return 0;
         case 275: /* WM_TIMER */
-            if(w==4 && order_worker && WaitForSingleObject(order_worker,0)==0){stock_order_finished();return 0;}
+            if(w==4 && order_worker){
+                if(WaitForSingleObject(order_worker,0)==0){stock_order_finished();return 0;}
+                int value=__atomic_load_n(&order_progress_value,__ATOMIC_ACQUIRE);
+                if(value>order_last_percent){
+                    order_last_percent=value;SendMessageW(order_bar,1026,value,0);
+                    char caption[100];
+                    snprintf(caption,sizeof(caption),"Stock Order: %d%%",value);
+                    message(caption,0);
+                }
+                return 0;
+            }
             if(w==3 && cutlist_process && WaitForSingleObject(cutlist_process,0)==0){finish_cutlist();return 0;}
             if(w==2 && sim_visible && sim_playing){sim_frame();return 0;}
             if(w==1 && worker){
@@ -1327,7 +1352,11 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
                 if(i>=0 && i<nest.sheets){sheet=i;show_sheet=1;SendMessageW(controls[PARTS],LB_SETCURSEL,(WP)-1,0);synchronize();update_preview();}return 0;
             }
             if(id==PARTS && notification==1){show_sheet=0;SendMessageW(controls[SHEETS],LB_SETCURSEL,(WP)-1,0);synchronize();update_preview();return 0;}
-            if(notification==0x300 && id>=WIDTH && id<=GAP && valid){dirty();return 0;}
+            if(notification==0x300 && id>=WIDTH && id<=GAP){
+                if(id==MARGIN || id==GAP)order_cached=0;
+                if(valid)dirty();
+                return 0;
+            }
             if(id==CUTLIST_GROUP && notification==1){
                 int group=(int)SendMessageW(controls[CUTLIST_GROUP],0x147,0,0);
                 if(apply_qty())load_cut_group(group);
@@ -1353,7 +1382,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
                 case IMPORT_CUTLIST:start_cutlist();break;
                 case APPLY:if(apply_qty())message("Quantity applied.",0);break;
                 case REMOVE_PART:remove_part();break;
-                case ROTATE:dirty();break;
+                case ROTATE:order_cached=0;dirty();break;
                 case RUN:run();break;
                 case STOCK:choose_stock();break;
                 case PREV:if(valid && sheet>0){sheet--;SendMessageW(controls[SHEETS],LB_SETCURSEL,sheet,0);update_preview();}break;
@@ -1420,6 +1449,8 @@ static void build_ui(void){
     control(U("LISTBOX"),U(""),ORDER_RESULTS,20,141,900,350,TAB|0x00200081u,0);
     const int tabs[]={158,242,326};SendMessageW(controls[ORDER_RESULTS],0x192,3,(LP)tabs);
     button(U("Recalculate"),ORDER_RUN,797,70,138);
+    order_bar=control(U("msctls_progress32"),U(""),0,20,104,925,9,1,0);
+    ShowWindow(order_bar,0);
     send_info=control(U("STATIC"),U("Choose the selected sheet for transfer, or save its NC file for ToolPath."),0,20,78,322,40,0,0);
     control(U("COMBOBOX"),U(""),CAM_MATERIAL,377,64,126,180,TAB|3|0x00200000u,0);
     SendMessageW(controls[CAM_MATERIAL],0x143,0,(LP)U("Aluminium"));

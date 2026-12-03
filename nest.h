@@ -23,6 +23,7 @@ typedef struct {
     int rotate,clamp_count;
     Rect clamps[MAX_CLAMPS];
     void (*progress)(int percent);
+    int progress_start,progress_span;
 } Settings;
 const char *load_dxf(FILE *f,Part *part);
 void free_part(Part *part);

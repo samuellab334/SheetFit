@@ -404,6 +404,10 @@ static int prefer_layout(const Nest *candidate,const Nest *current){
     return top[0]<top[1]-EPS;
 }
 #include "contour.inc"
+static void packing_progress(const Settings *settings,int percent){
+    if(settings->progress)settings->progress(settings->progress_span?
+        settings->progress_start+settings->progress_span*percent/100:percent);
+}
 const char *pack(const Part *parts,int count,const Settings *s,Nest *nest,int *bad){
     *bad=-1;
     if(count<1)return "Add at least one DXF.";
@@ -423,14 +427,14 @@ const char *pack(const Part *parts,int count,const Settings *s,Nest *nest,int *b
     if(!orient)return "Out of memory.";
     for(int i=0;i<count;i++){
         options(&parts[i],&orient[i],s->rotate);
-        if(s->progress)s->progress(20*(i+1)/count);
+        packing_progress(s,20*(i+1)/count);
     }
     Nest candidate;
     const char *error=NULL;
     int best=MAX_ITEMS+1;
     nest->count=0;
     for(int mode=0;mode<(s->rotate?6:3);mode++){
-        if(s->progress)s->progress(20+30*mode/(s->rotate?6:3));
+        packing_progress(s,20+30*mode/(s->rotate?6:3));
         int failed=-1;
         const char *problem=trial(parts,count,s,&candidate,&failed,mode,orient,0);
         if(problem){error=problem;*bad=failed;continue;}
@@ -438,17 +442,17 @@ const char *pack(const Part *parts,int count,const Settings *s,Nest *nest,int *b
             *nest=candidate;best=candidate.sheets;
         }
     }
-    if(s->progress)s->progress(50);
+    packing_progress(s,50);
     contour_search(parts,count,s,nest,&best,0);
     if(best<=MAX_ITEMS)compact_left(parts,s,nest);
     if(best<=MAX_ITEMS && nest->sheets>1){
         unsigned long long budget=80000000;
-        if(s->progress)s->progress(86);
+        packing_progress(s,86);
         while(empty_last(parts,count,s,nest,&budget)){}
         int runs=total<=100?48:total<=400?16:4;
         for(int i=0;i<runs && nest->sheets>1;i++){
             int failed=-1;
-            if(s->progress)s->progress(87+2*i/runs);
+            packing_progress(s,87+2*i/runs);
             unsigned seed=2654435761u*(unsigned)(i+1);
             if(trial(parts,count,s,&candidate,&failed,i%(s->rotate?6:3),orient,seed))continue;
             if(candidate.sheets<nest->sheets){
@@ -470,7 +474,7 @@ const char *pack(const Part *parts,int count,const Settings *s,Nest *nest,int *b
         if(prefer_layout(&candidate,nest))*nest=candidate;
         int rounds=total<=100?2048:total<=400?512:64;
         for(int i=0;i<rounds;i++){
-            if(s->progress && i%16==0)s->progress(95+4*i/rounds);
+            if(i%16==0)packing_progress(s,95+4*i/rounds);
             int failed=-1;
             unsigned seed=2246822519u*(unsigned)(i+1);
             if(trial(parts,count,s,&candidate,&failed,i%(s->rotate?6:3),orient,seed))continue;
@@ -518,7 +522,7 @@ const char *pack(const Part *parts,int count,const Settings *s,Nest *nest,int *b
     }
     free(orient);
     if(best>MAX_ITEMS)return error;
-    if(s->progress)s->progress(100);
+    packing_progress(s,100);
     *bad=-1;return NULL;
 }
 Point transform(Point p,const Part *part,const Placement *pos){
@@ -719,7 +723,9 @@ const char *stock_order(const Part *parts,int count,const Settings *base,int all
     Settings size[2]={*base,*base};
     size[0].width=2400;size[0].height=1200;
     size[1].width=3000;size[1].height=1500;
-    for(int i=0;i<2;i++)size[i].progress=NULL;
+    for(int i=0;i<2;i++){
+        size[i].progress_start=35*i;size[i].progress_span=allow_large?35:99;
+    }
     Nest *layout=malloc(sizeof(*layout));
     if(!layout)return "Out of memory calculating stock.";
     int limit=allow_large?2:1;
@@ -727,6 +733,7 @@ const char *stock_order(const Part *parts,int count,const Settings *base,int all
     for(int i=0;i<limit;i++){
         int bad=-1;
         const char *e=pack(parts,count,&size[i],layout,&bad);
+        if(base->progress)base->progress(allow_large?(i+1)*35:99);
         if(e){error=e;continue;}
         int candidate[2]={0};
         candidate[i]=layout->sheets;
@@ -749,10 +756,12 @@ const char *stock_order(const Part *parts,int count,const Settings *base,int all
             }
             int max_large=purchase_cost(counts)/25;
             int stride=max_large>32?(max_large+31)/32:1;
-            for(int big=1;big<=max_large;big+=stride)
+            for(int big=1;big<=max_large;big+=stride){
                 for(int run=0;run<12;run++)
                     mixed_purchase(parts,count,size,angles,large_only,big,run,
                                    run<3?0:2654435761u*(unsigned)run,counts);
+                if(base->progress)base->progress(70+29*big/max_large);
+            }
             free(angles);
         }
     }
