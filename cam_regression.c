@@ -14,7 +14,7 @@ int main(void){
     e[4]=(Entity){.type='C',.a={30,20},.radius=10};
     Part p={.e=e,.count=5,.qty=1,.box={0,0,60,40}};
     Settings s={.width=160,.height=100,.gap=12,.margin=15};
-    CamSettings cfg={10,1.5,4,1.5};
+    CamSettings cfg={10,1.5,4,1.5,CAM_ALUMINIUM};
     Nest n={.count=1,.sheets=1};
     n.placed[0]=(Placement){.x=15,.y=15,.c=1};
     CamPlan plan={0};
@@ -44,6 +44,28 @@ int main(void){
     }
     assert(groups==16 && releases>0);
     fclose(f);
+    for(int material=CAM_ALUMINIUM;material<=CAM_FORM_PLY;material++){
+        CamPreset preset=cam_preset((CamMaterial)material);
+        CamSettings selected={preset.stock,.5,4,preset.stepdown,(CamMaterial)material};
+        assert(!cam_plan(&p,&n,0,&s,&selected,&plan));
+        f=tmpfile();assert(f && cam_write(f,&plan,&selected));rewind(f);
+        assert(!check_multicam_nc(f,&check));
+        assert(check.deepest==(material==CAM_ALUMINIUM?-10.5:-17.5));
+        assert(check.feed_min==(material==CAM_ALUMINIUM?150:500));
+        assert(check.feed_max==(material==CAM_ALUMINIUM?800:2500));
+        assert(check.has_ramp && !check.rapid_below_top && !check.xy_before_lift);
+        rewind(f);
+        char spindle[32],ramp_feed[24];
+        snprintf(spindle,sizeof(spindle),"G97 S%d",material==CAM_ALUMINIUM?12000:16000);
+        snprintf(ramp_feed,sizeof(ramp_feed)," F%d",material==CAM_ALUMINIUM?350:1100);
+        int saw_spindle=0,saw_ramp=0;
+        while(fgets(line,sizeof(line),f)){
+            saw_spindle|=strncmp(line,spindle,strlen(spindle))==0;
+            saw_ramp|=strstr(line,ramp_feed)!=NULL;
+        }
+        assert(saw_spindle && saw_ramp);
+        fclose(f);
+    }
     n.count=2;
     n.placed[1]=(Placement){.x=76,.y=15,.c=1};
     assert(cam_plan(&p,&n,0,&s,&cfg,&plan) && !plan.count);

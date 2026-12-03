@@ -78,7 +78,7 @@ extern int _wremove(const W *);
 
 enum { ADD=100, PARTS, QTY, APPLY, REMOVE_PART, WIDTH, HEIGHT, MARGIN, GAP,
        ROTATE, LEGACY, SHEETS,
-       RUN, PREV, NEXT, STOCK, SAVE, CAM_STOCK, CAM_THROUGH, CAM_TOOL,
+       RUN, PREV, NEXT, STOCK, SAVE, CAM_MATERIAL, CAM_STOCK, CAM_THROUGH, CAM_TOOL,
        CAM_STEP, CAM_SAVE, SIM_PLAY, SIM_RESTART, SIM_SPEED,
        SIM_VIEW, SIM_CLAMP, SIM_HEIGHT, SIM_CLEAR, SIM_SEND_OFFLINE, SIM_AMC_TEST, SIM_ROUTER,
        FLOW_PARTS, FLOW_NEST, FLOW_SIMULATE, FLOW_SEND, FLOW_NEXT };
@@ -105,6 +105,7 @@ static Settings setup;
 static Nest nest;
 static CamPlan cam;
 static CamSettings cam_settings;
+static CamMaterial selected_material;
 static int cam_sheet=-1;
 static CamSim simulation;
 static SimImage sim_image;
@@ -415,6 +416,7 @@ static void finish_job(void){
 static int prepare_cam(void){
     if(!valid || !show_sheet)return 0;
     clear_cam();
+    cam_settings.material=selected_material;
     if(!input(CAM_STOCK,&cam_settings.stock) || !input(CAM_THROUGH,&cam_settings.breakthrough) ||
        !input(CAM_TOOL,&cam_settings.diameter) || !input(CAM_STEP,&cam_settings.stepdown)){
         update_preview();message("Enter CAM dimensions in millimetres.",1);return 0;
@@ -430,11 +432,11 @@ static void save_sheet(int cnc){
         if(cam_sheet!=sheet || !show_sheet)return;
         W review[850],ramp_review[120];
         char ramp_text[120];
+        CamPreset preset=cam_preset(cam_settings.material);
         copy(review,U("Test NC for MultiCam ToolPath. XY zero is the sheet's lower-left corner and Z zero is stock top.\r\n"
-            "Holes under 50 mm use through-pocket clearing. Other profiles use tabs. Etch layers are omitted.\r\n"
-            "12000 RPM, 800 mm/min cutting, 150 mm/min Z feed, 15 mm clearance.\r\n"),850);
-        snprintf(ramp_text,sizeof(ramp_text),"Programmed ramp feed: %d mm/min. Actual MultiCam ramp speed is unverified.\r\n\r\n",
-                 CAM_RAMP_FEED_MM_MIN);
+            "Small holes use through-pocket clearing. Other profiles use tabs. Etch layers are omitted.\r\n"),850);
+        snprintf(ramp_text,sizeof(ramp_text),"%d RPM | Feed %d | Plunge %d | Ramp %d mm/min\r\nFinal depth Z %.2f mm\r\n\r\n",
+                 preset.rpm,preset.cut,preset.plunge,preset.ramp,-cam_settings.stock-cam_settings.breakthrough);
         ascii(ramp_review,ramp_text,120);
         append(review,ramp_review,850);
         if(cam.border_intrusion)
@@ -674,10 +676,16 @@ static void simulation_controls(void){
     for(int id=SIM_PLAY;id<SIM_ROUTER;id++)ShowWindow(controls[id],review?5:0);
     EnableWindow(controls[SIM_SEND_OFFLINE],sim_visible && simulation.count>=2);
     EnableWindow(controls[SIM_AMC_TEST],sim_visible && simulation.count>=2);
-    EnableWindow(controls[SIM_ROUTER],sim_visible && simulation.count>=2);
+    EnableWindow(controls[SIM_ROUTER],sim_visible && simulation.count>=2 && cam_settings.material==CAM_ALUMINIUM);
     ShowWindow(clamp_label,review?5:0);
     ShowWindow(speed_label,review?5:0);
-    SetWindowTextW(camera_label,!sim_visible?U("Scroll to zoom / Middle drag to pan"):
+    if(workflow==FLOW_NEST){
+        CamPreset preset=cam_preset(selected_material);
+        char text[140];W details[140];
+        snprintf(text,sizeof(text),"%d RPM  |  Cut %d  |  Plunge %d  |  Ramp %d mm/min",
+                 preset.rpm,preset.cut,preset.plunge,preset.ramp);
+        ascii(details,text,140);SetWindowTextW(camera_label,details);
+    }else SetWindowTextW(camera_label,!sim_visible?U("Scroll to zoom / Middle drag to pan"):
         U("Scroll to zoom / Middle to pan / Shift + middle to orbit"));
     SetWindowTextW(controls[SIM_PLAY],sim_playing?U("Pause"):U("Play"));
     SetWindowTextW(controls[SIM_VIEW],sim_top?U("3D view"):U("Top view"));
@@ -739,7 +747,7 @@ static void workflow_controls(void){
     for(int id=ADD;id<=REMOVE_PART;id++)ShowWindow(controls[id],parts?5:0);
     for(int id=WIDTH;id<RUN;id++)ShowWindow(controls[id],nesting?5:0);
     ShowWindow(controls[RUN],nesting && valid?5:0);
-    for(int id=CAM_STOCK;id<=CAM_STEP;id++)ShowWindow(controls[id],nesting?5:0);
+    for(int id=CAM_MATERIAL;id<=CAM_STEP;id++)ShowWindow(controls[id],nesting?5:0);
     for(int i=0;i<2;i++)ShowWindow(parts_labels[i],parts?5:0);
     for(int i=0;i<6;i++)ShowWindow(nest_labels[i],nesting?5:0);
     for(int i=0;i<4;i++)ShowWindow(cam_labels[i],nesting?5:0);
@@ -790,7 +798,9 @@ static void set_workflow(int next){
     double saved_zoom=zoom,saved_x=pan_x,saved_y=pan_y;
     update_preview();
     if(sim_visible){zoom=saved_zoom;pan_x=saved_x;pan_y=saved_y;}
-    if(workflow==FLOW_SEND)message("Review this sheet, then send to the controller or save the NC file.",0);
+    if(workflow==FLOW_SEND)message(cam_settings.material==CAM_FORM_PLY?
+        "Save NC for ToolPath. Direct upload does not yet support Form Ply feeds.":
+        "Review this sheet, then send to the controller or save the NC file.",0);
     else if(workflow==FLOW_SIMULATE)simulation_status();
 }
 static void advance_workflow(void){
@@ -814,7 +824,7 @@ static void send_offline_simulation(int multicam){
     }
 }
 static void send_current_job(void){
-    if(!sim_visible || simulation.count<2)return;
+    if(!sim_visible || simulation.count<2 || cam_settings.material!=CAM_ALUMINIUM)return;
     pause_simulation();
     simulation_controls();
     const char *error=sim_check_job(&simulation);
@@ -1036,6 +1046,17 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             }
             if(id==PARTS && notification==1){show_sheet=0;SendMessageW(controls[SHEETS],LB_SETCURSEL,(WP)-1,0);synchronize();update_preview();return 0;}
             if(notification==0x300 && id>=WIDTH && id<=GAP && valid){dirty();return 0;}
+            if(id==CAM_MATERIAL && notification==1){
+                selected_material=SendMessageW(controls[CAM_MATERIAL],0x147,0,0)==1?CAM_FORM_PLY:CAM_ALUMINIUM;
+                CamPreset preset=cam_preset(selected_material);
+                W value[20];char text[20];
+                snprintf(text,sizeof(text),"%.0f",preset.stock);ascii(value,text,20);
+                SetWindowTextW(controls[CAM_STOCK],value);
+                SetWindowTextW(controls[CAM_THROUGH],U("0.5"));
+                snprintf(text,sizeof(text),"%.1f",preset.stepdown);ascii(value,text,20);
+                SetWindowTextW(controls[CAM_STEP],value);
+                clear_cam();update_preview();return 0;
+            }
             if(notification==0x300 && id>=CAM_STOCK && id<=CAM_STEP && cam_sheet>=0){clear_cam();update_preview();return 0;}
             if(notification!=0)return 0;
             switch(id){
@@ -1100,10 +1121,14 @@ static void build_ui(void){
     button(U("Simulate"),FLOW_SIMULATE,597,15,104);button(U("Send"),FLOW_SEND,707,15,104);
     button(U("Continue to Nest"),FLOW_NEXT,20,0,322);
     send_info=control(U("STATIC"),U("Choose the selected sheet for transfer, or save its NC file for ToolPath."),0,20,78,322,40,0,0);
-    cam_labels[0]=label(U("Stock mm"),377,70,59);edit(U("10"),CAM_STOCK,436,65,43);
-    cam_labels[1]=label(U("Through"),487,70,56);edit(U("1.5"),CAM_THROUGH,547,65,43);
-    cam_labels[2]=label(U("Cutter"),599,70,43);edit(U("4"),CAM_TOOL,643,65,40);
-    cam_labels[3]=label(U("Stepdown"),692,70,63);edit(U("1.5"),CAM_STEP,758,65,42);
+    control(U("COMBOBOX"),U(""),CAM_MATERIAL,377,64,126,180,TAB|3|0x00200000u,0);
+    SendMessageW(controls[CAM_MATERIAL],0x143,0,(LP)U("Aluminium"));
+    SendMessageW(controls[CAM_MATERIAL],0x143,0,(LP)U("Form Ply"));
+    SendMessageW(controls[CAM_MATERIAL],0x14e,0,0);
+    cam_labels[0]=label(U("Stock"),514,70,38);edit(U("10"),CAM_STOCK,554,65,40);
+    cam_labels[1]=label(U("Through"),603,70,56);edit(U("0.5"),CAM_THROUGH,660,65,39);
+    cam_labels[2]=label(U("Cutter"),711,70,43);edit(U("4"),CAM_TOOL,755,65,39);
+    cam_labels[3]=label(U("Stepdown"),807,70,63);edit(U("1.5"),CAM_STEP,872,65,42);
     button(U("Play"),SIM_PLAY,383,105,60);button(U("Restart"),SIM_RESTART,449,105,65);
     control(U("msctls_trackbar32"),U(""),SIM_SPEED,520,105,180,29,TAB|0x10,0);
     SendMessageW(controls[SIM_SPEED],0x406,1,100<<16);

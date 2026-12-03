@@ -226,13 +226,17 @@ static const char *pocket_path(CamLoop *l,double diameter){
     }
     return NULL;
 }
+CamPreset cam_preset(CamMaterial material){
+    if(material==CAM_FORM_PLY)return (CamPreset){16000,2500,500,1100,17,4};
+    return (CamPreset){12000,800,150,350,10,1.5};
+}
 const char *cam_plan(const Part *parts,const Nest *nest,int sheet,const Settings *s,
                      const CamSettings *cam,CamPlan *plan){
     cam_free(plan);
     const char *err=NULL;
     if(!isfinite(cam->stock)||!isfinite(cam->diameter)||!isfinite(cam->stepdown)||!isfinite(cam->breakthrough)||
        cam->stock<=TAB_HEIGHT||cam->stock>30||cam->diameter<2||cam->diameter>12||
-       cam->stepdown<.25||cam->stepdown>3||cam->breakthrough<0||cam->breakthrough>2){
+       cam->stepdown<.25||cam->stepdown>cam_preset(cam->material).stepdown||cam->breakthrough<0||cam->breakthrough>2){
         return "CAM settings are outside the supported range.";
     }
     for(int i=0;i<nest->count;i++){
@@ -336,7 +340,7 @@ static int move(CamWriter *out,Point *p,const double *z,int feed,int rapid){
 static int xy(CamWriter *out,Point p,double z,int feed){return move(out,&p,&z,feed,0);}
 /* Follow the outline for a short distance at a shallow slope and return to
    its start before the profile pass. That stretch is clear of all tabs. */
-static int ramp(CamWriter *out,const CamLoop *l,double from,double target){
+static int ramp(CamWriter *out,const CamLoop *l,double from,double target,int feed){
     double length=lesser(32,l->clearing_count?l->perimeter*.45:cam_tab_center(l,0)-l->tab_span/2-.1);
     double z=from;
     int forward=1;
@@ -346,7 +350,7 @@ static int ramp(CamWriter *out,const CamLoop *l,double from,double target){
             Point a=l->cut[i],b=l->cut[(i+1)%l->count];
             double span=distance(a,b),travel=lesser(span,length-at);
             z=greater(target,z-travel*.035);
-            if(!xy(out,along(a,b,travel/span),z,CAM_RAMP_FEED_MM_MIN))return 0;
+            if(!xy(out,along(a,b,travel/span),z,feed))return 0;
             at+=travel;
         }
         if(forward){forward=0;continue;}
@@ -357,16 +361,32 @@ static int ramp(CamWriter *out,const CamLoop *l,double from,double target){
         double travel=length-at;
         for(int i=edge;i>=0;i--){
             z=greater(target,z-travel*.035);
-            if(!xy(out,l->cut[i],z,CAM_RAMP_FEED_MM_MIN))return 0;
+            if(!xy(out,l->cut[i],z,feed))return 0;
             if(i)travel=distance(l->cut[i-1],l->cut[i]);
         }
         forward=1;
     }
     return 1;
 }
-static int profile(CamWriter *out,const CamLoop *l,double depth,double tab_z){
-    for(int i=0;i<l->clearing_count;i++)if(!xy(out,l->clearing[i],depth,800))return 0;
-    if(l->clearing_count && !xy(out,l->cut[0],depth,800))return 0;
+/* Use the first pocket clearing lane for a contained zig-zag. Return to
+   the start of that lane before running the full clearing pattern. */
+static int pocket_entry(CamWriter *out,const CamLoop *l,double from,double target,CamPreset preset){
+    if(lesser(l->width,l->height)<6)return move(out,NULL,&target,preset.plunge,0);
+    Point a=l->clearing[0],b=l->clearing[1];
+    double length=distance(a,b);
+    if(length<.001)return 0;
+    double z=from,drop=length*.035;
+    do{
+        z=greater(target,z-drop);
+        if(!xy(out,b,z,preset.ramp))return 0;
+        z=greater(target,z-drop);
+        if(!xy(out,a,z,preset.ramp))return 0;
+    }while(z>target+.0004);
+    return 1;
+}
+static int profile(CamWriter *out,const CamLoop *l,double depth,double tab_z,CamPreset preset){
+    for(int i=0;i<l->clearing_count;i++)if(!xy(out,l->clearing[i],depth,preset.cut))return 0;
+    if(l->clearing_count && !xy(out,l->cut[0],depth,preset.cut))return 0;
     int tab=0,raised=0,tabs=depth<tab_z?cam_tab_count(l):0;
     double z=depth,at=0;
     for(int i=0;i<l->count;i++){
@@ -376,21 +396,23 @@ static int profile(CamWriter *out,const CamLoop *l,double depth,double tab_z){
             double t=cam_tab_center(l,tab)+(raised?l->tab_span/2:-l->tab_span/2);
             if(t>at+span)break;
             Point p=along(a,b,greater(0,(t-at)/span));
-            if(!xy(out,p,z,800))return 0;
+            if(!xy(out,p,z,preset.cut))return 0;
             z=raised?depth:tab_z;
-            if(!move(out,NULL,&z,150,0))return 0;
+            if(!move(out,NULL,&z,preset.plunge,0))return 0;
             if(raised)tab++;
             raised=!raised;
         }
-        if(!xy(out,b,z,800))return 0;
+        if(!xy(out,b,z,preset.cut))return 0;
         at+=span;
     }
     return 1;
 }
 static int generate(CamWriter *out,const CamPlan *plan,const CamSettings *cam){
     double clearance=CLEARANCE;
+    CamPreset preset=cam_preset(cam->material);
     if(!plan->count || !command(out,"// SheetFit CAM preview - stock top Z0, mm\r\n"
-                                    "G90\r\nG74\r\nG17\r\nG71\r\nG97 S12000\r\nG00 T1\r\n") ||
+                                    "G90\r\nG74\r\nG17\r\nG71\r\n") ||
+       (out->file && fprintf(out->file,"G97 S%d\r\nG00 T1\r\n",preset.rpm)<0) ||
        !move(out,NULL,&clearance,0,1))return 0;
     double full=cam->stock+cam->breakthrough,tab_z=TAB_HEIGHT-cam->stock;
     int passes=(int)(full/cam->stepdown);
@@ -401,10 +423,13 @@ static int generate(CamWriter *out,const CamPlan *plan,const CamSettings *cam){
             if(l->inside!=inside)continue;
             for(int p=1;p<=passes;p++){
                 double from=.5-full*(p-1)/passes,depth=-full*p/passes;
-                if(!move(out,&l->cut[0],NULL,0,1) || !command(out,"M12\r\n") ||
-                   !move(out,NULL,&from,150,0) ||
-                   !ramp(out,l,from,depth) || !profile(out,l,depth,tab_z) ||
-                   !move(out,NULL,&clearance,800,0) || !command(out,"M22\r\n"))return 0;
+                Point start=l->clearing_count?l->clearing[0]:l->cut[0];
+                if(!move(out,&start,NULL,0,1) || !command(out,"M12\r\n") ||
+                   !move(out,NULL,&from,preset.plunge,0))return 0;
+                int entered=l->clearing_count?pocket_entry(out,l,from,depth,preset):
+                    ramp(out,l,from,depth,preset.ramp);
+                if(!entered || !profile(out,l,depth,tab_z,preset) ||
+                   !move(out,NULL,&clearance,preset.cut,0) || !command(out,"M22\r\n"))return 0;
             }
         }
     return command(out,"M02\r\n");

@@ -41,7 +41,7 @@ static void test_material(void){
     Point outline[]={{10,10},{70,10},{70,50},{10,50}};
     CamLoop loop={.cut=outline,.count=4,.perimeter=200,.tab_span=8};
     CamPlan plan={.loops=&loop,.count=1};
-    CamSettings cam={10,1.5,4,1.5};
+    CamSettings cam={10,1.5,4,1.5,CAM_ALUMINIUM};
     CamSim s={0};
     assert(sim_build(&s,&plan,&cam,90,70));
     check_export(&s,&plan,&cam);
