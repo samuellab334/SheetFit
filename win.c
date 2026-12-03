@@ -1052,7 +1052,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
                 W value[20];char text[20];
                 snprintf(text,sizeof(text),"%.0f",preset.stock);ascii(value,text,20);
                 SetWindowTextW(controls[CAM_STOCK],value);
-                SetWindowTextW(controls[CAM_THROUGH],U("0.5"));
+                SetWindowTextW(controls[CAM_THROUGH],U("1.5"));
                 snprintf(text,sizeof(text),"%.1f",preset.stepdown);ascii(value,text,20);
                 SetWindowTextW(controls[CAM_STEP],value);
                 clear_cam();update_preview();return 0;
@@ -1126,7 +1126,7 @@ static void build_ui(void){
     SendMessageW(controls[CAM_MATERIAL],0x143,0,(LP)U("Form Ply"));
     SendMessageW(controls[CAM_MATERIAL],0x14e,0,0);
     cam_labels[0]=label(U("Stock"),514,70,38);edit(U("10"),CAM_STOCK,554,65,40);
-    cam_labels[1]=label(U("Through"),603,70,56);edit(U("0.5"),CAM_THROUGH,660,65,39);
+    cam_labels[1]=label(U("Through"),603,70,56);edit(U("1.5"),CAM_THROUGH,660,65,39);
     cam_labels[2]=label(U("Cutter"),711,70,43);edit(U("4"),CAM_TOOL,755,65,39);
     cam_labels[3]=label(U("Stepdown"),807,70,63);edit(U("1.5"),CAM_STEP,872,65,42);
     button(U("Play"),SIM_PLAY,383,105,60);button(U("Restart"),SIM_RESTART,449,105,65);

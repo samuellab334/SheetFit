@@ -46,11 +46,11 @@ int main(void){
     fclose(f);
     for(int material=CAM_ALUMINIUM;material<=CAM_FORM_PLY;material++){
         CamPreset preset=cam_preset((CamMaterial)material);
-        CamSettings selected={preset.stock,.5,4,preset.stepdown,(CamMaterial)material};
+        CamSettings selected={material==CAM_ALUMINIUM?preset.stock:20,1.5,4,preset.stepdown,(CamMaterial)material};
         assert(!cam_plan(&p,&n,0,&s,&selected,&plan));
         f=tmpfile();assert(f && cam_write(f,&plan,&selected));rewind(f);
         assert(!check_multicam_nc(f,&check));
-        assert(check.deepest==(material==CAM_ALUMINIUM?-10.5:-17.5));
+        assert(check.deepest==(material==CAM_ALUMINIUM?-11.5:-21.5));
         assert(check.feed_min==(material==CAM_ALUMINIUM?150:500));
         assert(check.feed_max==(material==CAM_ALUMINIUM?800:2500));
         assert(check.has_ramp && !check.rapid_below_top && !check.xy_before_lift);
