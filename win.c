@@ -80,7 +80,7 @@ enum { ADD=100, PARTS, QTY, APPLY, REMOVE_PART, WIDTH, HEIGHT, MARGIN, GAP,
        ROTATE, LEGACY, SHEETS,
        RUN, PREV, NEXT, STOCK, SAVE, CAM_STOCK, CAM_THROUGH, CAM_TOOL,
        CAM_STEP, CAM_SAVE, SIM_OPEN, SIM_PLAY, SIM_RESTART, SIM_SPEED,
-       SIM_VIEW, SIM_CLAMP, SIM_HEIGHT, SIM_CLEAR, SIM_SEND_OFFLINE, SIM_AMC_TEST };
+       SIM_VIEW, SIM_CLAMP, SIM_HEIGHT, SIM_CLEAR, SIM_SEND_OFFLINE, SIM_AMC_TEST, SIM_ROUTER };
 enum { WM_DESTROY=2, WM_SIZE=5, WM_PAINT=15, WM_GETMINMAXINFO=36,
        WM_COMMAND=273, WM_DROPFILES=563, LB_ADDSTRING=384, LB_SETCURSEL=390,
        LB_GETCURSEL=392, LB_RESETCONTENT=388, EM_SETLIMITTEXT=197,
@@ -91,7 +91,7 @@ enum { WM_DESTROY=2, WM_SIZE=5, WM_PAINT=15, WM_GETMINMAXINFO=36,
 #define RGB(r,g,b) ((DWORD)((r)|((g)<<8)|((b)<<16)))
 #define PATHSIZE 32768
 static const W *title=U("SheetFit");
-static H instance,mainwin,view,font,heading,brand,status,page_label,controls[SIM_AMC_TEST+1];
+static H instance,mainwin,view,font,heading,brand,status,page_label,controls[SIM_ROUTER+1];
 static H paper_brush,field_brush;
 static const DWORD ink=RGB(24,42,57),muted=RGB(78,101,119),paper=RGB(255,255,255);
 static const DWORD field=RGB(241,246,249),accent=RGB(0,101,96);
@@ -330,7 +330,7 @@ static void start_worker(void){
     if(!SetTimer(mainwin,1,65,NULL)){message("Could not start nesting progress updates.",1);return;}
     worker=CreateThread(NULL,2*1024*1024,calculate,NULL,0,NULL);
     if(!worker){KillTimer(mainwin,1);message("Windows could not start the nesting task.",1);return;}
-    for(int id=ADD;id<=SIM_AMC_TEST;id++)EnableWindow(controls[id],0);
+    for(int id=ADD;id<=SIM_ROUTER;id++)EnableWindow(controls[id],0);
     DragAcceptFiles(mainwin,0);
     SendMessageW(bar,1026,0,0);ShowWindow(bar,5);
     SetWindowTextW(controls[RUN],filling?U("Filling sheet..."):U("Nesting..."));
@@ -378,7 +378,7 @@ static void finish_job(void){
     KillTimer(mainwin,1);CloseHandle(worker);worker=NULL;
     ShowWindow(bar,0);SetWindowTextW(controls[RUN],U("Run Nest"));
     DragAcceptFiles(mainwin,1);
-    for(int id=ADD;id<=SIM_AMC_TEST;id++)EnableWindow(controls[id],1);
+    for(int id=ADD;id<=SIM_ROUTER;id++)EnableWindow(controls[id],1);
     synchronize();
     const char *err=job_error;
     int bad=failed_part;
@@ -665,9 +665,10 @@ static int wheel(WP w,LP l){
 }
 static double playback_speed(void){return pow(500,sim_speed/100.0);}
 static void simulation_controls(void){
-    for(int id=SIM_PLAY;id<=SIM_AMC_TEST;id++)ShowWindow(controls[id],sim_visible?5:0);
+    for(int id=SIM_PLAY;id<=SIM_ROUTER;id++)ShowWindow(controls[id],sim_visible?5:0);
     EnableWindow(controls[SIM_SEND_OFFLINE],sim_visible && simulation.count>=2);
     EnableWindow(controls[SIM_AMC_TEST],sim_visible && simulation.count>=2);
+    EnableWindow(controls[SIM_ROUTER],sim_visible && simulation.count>=2);
     ShowWindow(clamp_label,sim_visible?5:0);
     ShowWindow(speed_label,sim_visible?5:0);
     SetWindowTextW(preview_heading,sim_visible?U("Simulation"):U("Preview"));
@@ -739,6 +740,26 @@ static void send_offline_simulation(int multicam){
         message(text,0);
     }
 }
+static void send_current_job(void){
+    if(!sim_visible || simulation.count<2)return;
+    pause_simulation();
+    simulation_controls();
+    const char *error=sim_check_job(&simulation);
+    if(error){message(error,1);return;}
+    if(MessageBoxW(mainwin,
+        U("Upload this simulated job to the idle MultiCam?\r\n\r\n"
+          "This experimental transfer does not start the job. Verify the file, origin, Z clearance, "
+          "and feed settings at the controller before running or dry-running it."),
+        U("Send to Router"),0x134)!=6)return;
+    char name[9],status_text[120];
+    message("Uploading the job and waiting for MultiCam confirmation...",0);
+    UpdateWindow(mainwin);
+    error=send_to_router(&simulation,name);
+    if(error){message(error,1);return;}
+    snprintf(status_text,sizeof(status_text),"MultiCam confirmed job %s. Select it at the router when ready.",name);
+    message(status_text,0);
+}
+
 static void toggle_playback(void){
     if(sim_playing)pause_simulation();
     else if(!clamp_mode && !simulation.collision && simulation.next<simulation.count){
@@ -896,7 +917,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             if(w==PARTS || w==SHEETS){((MeasureItem *)l)->height=24;return 1;}break;
         case 0x2b: /* WM_DRAWITEM */
             if(w==PARTS || w==SHEETS){draw_part_row((const DrawItem *)l);return 1;}
-            if(w>=ADD && w<=SIM_AMC_TEST){draw_action((const DrawItem *)l);return 1;}break;
+            if(w>=ADD && w<=SIM_ROUTER){draw_action((const DrawItem *)l);return 1;}break;
         case WM_GETMINMAXINFO:{
             MinMax *m=(MinMax *)l;m->minTrack=(XY){965,733};return 0;
         }
@@ -960,6 +981,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
                 case SIM_OPEN:if(apply_qty())open_simulation();break;
                 case SIM_SEND_OFFLINE:send_offline_simulation(0);break;
                 case SIM_AMC_TEST:send_offline_simulation(1);break;
+                case SIM_ROUTER:send_current_job();break;
                 case SIM_PLAY:toggle_playback();break;
                 case SIM_RESTART:pause_simulation();sim_reset(&simulation);
                     simulation_controls();simulation_status();InvalidateRect(view,NULL,0);break;
@@ -1015,6 +1037,7 @@ static void build_ui(void){
     button(U("Clear clamps"),SIM_CLEAR,601,137,105);
     button(U("Test trace"),SIM_SEND_OFFLINE,717,137,114);
     button(U("Test MultiCam"),SIM_AMC_TEST,837,137,106);
+    button(U("Send to Router"),SIM_ROUTER,859,105,91);
     simulation_controls();
     view=control(U("RouterNestPreview"),U(""),0,377,112,680,500,0,0);
     page_label=label(U(""),377,588,500);

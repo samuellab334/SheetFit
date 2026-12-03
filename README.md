@@ -10,4 +10,4 @@ On x86-64 Linux or WSL with Python 3, GCC, and GNU binutils with the i386pep tar
 
 ## MultiCam test mode
 
-The MultiCam-format prototype sends to a local software test receiver only. The real router transfer and actual machine behavior remain unverified. Use your existing ToolPath workflow for production transfers.
+In the simulation, **Send to Router** uploads a supported two-section job through the AXYZ WinUSB converter and checks the controller acknowledgement, byte count, and checksum. It does not start the router. Direct transfer is experimental and has not been tested on the physical controller. ToolPath remains available for production transfers.

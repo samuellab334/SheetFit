@@ -6,4 +6,5 @@
 const char *offline_send(const CamSim *sim);
 const char *offline_send_multicam(const CamSim *sim);
 
+const char *send_to_router(const CamSim *sim,char name[9]);
 #endif

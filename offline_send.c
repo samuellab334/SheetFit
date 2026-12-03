@@ -1,4 +1,5 @@
 #include "offline_send.h"
+#include "router_usb.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,10 +42,9 @@ static unsigned frame(uint8_t *dst,unsigned command,const void *body,unsigned le
     dst[length+6]=4;
     return length+7;
 }
-static int exchange(void *pipe,unsigned command,const void *body,unsigned length,
-                    const void *ack,unsigned ack_length){
-    uint8_t request[524],reply[24],expected[24];
-    unsigned size=frame(request,command,body,length),need=frame(expected,'A',ack,ack_length);
+typedef int (*Exchange)(void *,uint8_t *,unsigned,const uint8_t *,unsigned);
+static int exchange_pipe(void *pipe,uint8_t *request,unsigned size,const uint8_t *expected,unsigned need){
+    uint8_t reply[24];
     for(int copy=0;copy<2;copy++){
         uint32_t written=0;
         if(!WriteFile(pipe,request,size,&written,NULL) || written!=size)return 0;
@@ -76,8 +76,14 @@ static int encode(uint8_t *job,const CamSim *sim){
     }
     return 1;
 }
-static int send_job(void *pipe,const uint8_t *job,unsigned length,const char *name,unsigned first_capacity){
-    if(!exchange(pipe,'O',name,8,"W",1))return 0;
+static int exchange(void *connection,Exchange io,unsigned command,const void *body,
+                    unsigned length,const void *ack,unsigned ack_length){
+    uint8_t request[524],expected[24];
+    unsigned size=frame(request,command,body,length),need=frame(expected,'A',ack,ack_length);
+    return io(connection,request,size,expected,need);
+}
+static int send_job(void *pipe,Exchange io,const uint8_t *job,unsigned length,const char *name,unsigned first_capacity){
+    if(!exchange(pipe,io,'O',name,8,"W",1))return 0;
     for(unsigned at=0,ordinal=0;at<length;ordinal++){
         uint8_t block[517];
         unsigned capacity=ordinal?511:first_capacity;
@@ -87,19 +93,19 @@ static int send_job(void *pipe,const uint8_t *job,unsigned length,const char *na
         memcpy(block+4,job+at,payload);
         unsigned crc=crc16(block,size-2);
         block[size-2]=(uint8_t)crc;block[size-1]=(uint8_t)(crc>>8);
-        if(!exchange(pipe,'w',block,size,"W",1))return 0;
+        if(!exchange(pipe,io,'w',block,size,"W",1))return 0;
         at+=payload;
     }
     uint8_t status[17]={'S'};
     hex(status+1,8,length);hex(status+9,8,sum(job,length,65535));
-    return exchange(pipe,'C',NULL,0,NULL,0) && exchange(pipe,'F',name,8,status,17);
+    return exchange(pipe,io,'C',NULL,0,NULL,0) && exchange(pipe,io,'F',name,8,status,17);
 }
 static const char *deliver(const uint8_t *job,unsigned length,const char *name,unsigned first_capacity,
                            const uint16_t *path){
     /* This endpoint is a software test receiver. There is no serial or USB path. */
     void *pipe=CreateFileW(path,0xc0000000u,0,NULL,3,0,NULL);
     if(pipe==(void *)(intptr_t)-1)return "Offline simulation receiver is unavailable.";
-    int confirmed=send_job(pipe,job,length,name,first_capacity);
+    int confirmed=send_job(pipe,exchange_pipe,job,length,name,first_capacity);
     CloseHandle(pipe);
     return confirmed?NULL:"Offline receiver did not confirm the whole simulation job.";
 }
@@ -184,7 +190,7 @@ static const char *encode_amc(uint8_t *job,const CamSim *sim){
     }
     return NULL;
 }
-const char *offline_send_multicam(const CamSim *sim){
+static const char *send_multicam(const CamSim *sim,int live,char name[9]){
     const int headers=AMC_HEADER+2*AMC_SECTION;
     if(sim->count<4 || sim->count>(MAX_JOB_SIZE-headers)/AMC_MOVE)
         return "Simulation trace is empty or too large for the offline MultiCam profile.";
@@ -192,7 +198,26 @@ const char *offline_send_multicam(const CamSim *sim){
     uint8_t *job=calloc(length,1);
     if(!job)return "Could not allocate the offline MultiCam job.";
     const char *error=encode_amc(job,sim);
-    if(!error)error=deliver(job,length,"MCTEST  ",491,u"\\\\.\\pipe\\SheetFitMultiCamReceiver");
+    if(!error && live){
+        RouterUsb router={0};
+        if(!router_usb_open(&router)){
+            error="Could not open the AXYZ converter with WinUSB. Check the USB cable and release it from VirtualBox.";
+        }else{
+            if(!send_job(&router,router_usb_exchange,job,length,name,491))
+                error="The router did not confirm the complete upload. Check its job list for a partial file before trying again.";
+            router_usb_close(&router);
+        }
+    }else if(!error)error=deliver(job,length,"MCTEST  ",491,u"\\\\.\\pipe\\SheetFitMultiCamReceiver");
     free(job);
     return error;
+}
+
+const char *offline_send_multicam(const CamSim *sim){
+    return send_multicam(sim,0,NULL);
+}
+const char *send_to_router(const CamSim *sim,char name[9]){
+    name[0]='S';name[1]='F';
+    hex((uint8_t *)name+2,6,GetTickCount()&0xffffffu);
+    name[8]=0;
+    return send_multicam(sim,1,name);
 }
