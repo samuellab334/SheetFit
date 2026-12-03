@@ -17,17 +17,22 @@ function Find-SheetFitUpdate($Release, [version]$CurrentVersion) {
 function Confirm-SheetFitUpdate($Tag) {
     $shell = New-Object -ComObject WScript.Shell
     $version = $Tag.Substring(1)
-    $message = "SheetFit $version is available. Download it now and install it when SheetFit closes?"
+    $message = "SheetFit $version is available. Save any work before choosing Yes. SheetFit will download the update, close, install it, and reopen automatically."
     # Yes/No, question icon, No selected by default, and request foreground.
     return ($shell.Popup($message, 60, 'SheetFit Update', 0x10124) -eq 6)
 }
 
+function Test-SheetFitDownload($Stage, $Asset) {
+    return ((Get-Item -LiteralPath $Stage).Length -eq $Asset.size -and
+        (Get-FileHash -LiteralPath $Stage).Hash -ieq $Asset.digest.Substring(7))
+}
+
 function Install-SheetFitUpdate($Target, $Stage, $Backup, $Asset, $OriginalHash) {
-    if ((Get-Item -LiteralPath $Stage).Length -ne $Asset.size -or
-        (Get-FileHash -LiteralPath $Stage).Hash -ine $Asset.digest.Substring(7)) { return }
-    if ((Get-FileHash -LiteralPath $Target).Hash -ine $OriginalHash) { return }
+    if (!(Test-SheetFitDownload $Stage $Asset)) { return $false }
+    if ((Get-FileHash -LiteralPath $Target).Hash -ine $OriginalHash) { return $false }
     [IO.File]::Replace($Stage, $Target, $Backup, $false)
     try { Remove-Item -LiteralPath $Backup -ErrorAction Stop } catch {}
+    return $true
 }
 
 function Update-SheetFit($Target, [int]$ParentId, [version]$CurrentVersion) {
@@ -53,8 +58,17 @@ function Update-SheetFit($Target, [int]$ParentId, [version]$CurrentVersion) {
         $backup = "$Target.$id.previous"
         Invoke-WebRequest -Uri $asset.browser_download_url -UseBasicParsing -TimeoutSec 15 `
             -MaximumRedirection 3 -OutFile $stage
-        $parent.WaitForExit()
-        Install-SheetFitUpdate $Target $stage $backup $asset $originalHash
+        if (!(Test-SheetFitDownload $stage $asset)) { return }
+        if (!$parent.HasExited) {
+            $parent.Refresh()
+            if (!$parent.CloseMainWindow() -and !$parent.HasExited) { return }
+            if (!$parent.WaitForExit(15000)) { return }
+        }
+        if (Install-SheetFitUpdate $Target $stage $backup $asset $originalHash) {
+            $lock.Dispose()
+            $lock = $null
+            Start-Process -FilePath $Target -WorkingDirectory (Split-Path -LiteralPath $Target)
+        }
     } catch {
         # An unavailable feed, unwritable folder or failed verification leaves the app usable.
     } finally {
