@@ -729,6 +729,9 @@ static void open_simulation(void){
     Box box;GetClientRect(mainwin,&box);position(box.r,box.b);
     simulation_status();InvalidateRect(view,NULL,1);
 }
+static int has_current_simulation(void){
+    return valid && cam_sheet==sheet && simulation.count>=2;
+}
 static void workflow_controls(void){
     if(!controls[FLOW_NEXT])return;
     int parts=workflow==FLOW_PARTS,nesting=workflow==FLOW_NEST,sending=workflow==FLOW_SEND;
@@ -755,7 +758,7 @@ static void workflow_controls(void){
     EnableWindow(controls[FLOW_NEXT],parts?part_count>0:nesting?part_count>0:sim_visible);
     EnableWindow(controls[FLOW_NEST],part_count>0);
     EnableWindow(controls[FLOW_SIMULATE],valid);
-    EnableWindow(controls[FLOW_SEND],sim_visible && workflow>=FLOW_SIMULATE);
+    EnableWindow(controls[FLOW_SEND],has_current_simulation());
     for(int id=FLOW_PARTS;id<=FLOW_SEND;id++)InvalidateRect(controls[id],NULL,0);
     simulation_controls();
     if(view){
@@ -768,7 +771,7 @@ static void set_workflow(int next){
     if(next==FLOW_NEST && workflow==FLOW_PARTS && !apply_qty())return;
     if(next==FLOW_NEST && !part_count)return;
     if(next>=FLOW_SIMULATE && !valid)return;
-    if(next==FLOW_SEND && !sim_visible)return;
+    if(next==FLOW_SEND && !has_current_simulation())return;
     if(next<FLOW_SIMULATE)close_simulation();
     int previous=workflow;
     workflow=next;
