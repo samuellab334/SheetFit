@@ -2,6 +2,7 @@
 #include "cam.h"
 #include "sim.h"
 #include "offline_send.h"
+#include "stock_pdf.h"
 #include "update.h"
 #include "sim_render.h"
 #include <stdint.h>
@@ -81,7 +82,7 @@ enum { ADD=100, PARTS, QTY, APPLY, REMOVE_PART, WIDTH, HEIGHT, MARGIN, GAP,
        RUN, PREV, NEXT, STOCK, SAVE, CAM_MATERIAL, CAM_STOCK, CAM_THROUGH, CAM_TOOL,
        CAM_STEP, CAM_SAVE, SIM_PLAY, SIM_RESTART, SIM_SPEED,
        SIM_VIEW, SIM_CLAMP, SIM_HEIGHT, SIM_CLEAR, SIM_SEND_OFFLINE, SIM_AMC_TEST, SIM_ROUTER,
-       FLOW_PARTS, FLOW_NEST, FLOW_SIMULATE, FLOW_SEND, FLOW_NEXT, IMPORT_CUTLIST, CUTLIST_GROUP, FLOW_ORDER, ORDER_RUN, ORDER_RESULTS };
+       FLOW_PARTS, FLOW_NEST, FLOW_SIMULATE, FLOW_SEND, FLOW_NEXT, IMPORT_CUTLIST, CUTLIST_GROUP, FLOW_ORDER, ORDER_RUN, ORDER_EXPORT, ORDER_RESULTS };
 enum { WM_DESTROY=2, WM_SIZE=5, WM_PAINT=15, WM_GETMINMAXINFO=36,
        WM_COMMAND=273, WM_DROPFILES=563, LB_ADDSTRING=384, LB_SETCURSEL=390,
        LB_GETCURSEL=392, LB_RESETCONTENT=388, EM_SETLIMITTEXT=197,
@@ -125,6 +126,8 @@ static CutGroup *cut_groups[MAX_CUT_GROUPS];
 static int cut_group_count,active_group=-1,restoring_group;
 static H order_worker,order_title,order_note,order_bar;
 static int order_return=FLOW_PARTS,order_count,order_cached;
+static StockPdfRow length_order[64];
+static int length_order_count;
 static int order_group_index,order_progress_value,order_last_percent;
 static struct { int sheets[2],laser; const char *error; Settings setup; } order[MAX_CUT_GROUPS];
 static int cam_sheet=-1;
@@ -465,6 +468,31 @@ static void finish_cutlist(void){
             }
             total_dxfs+=batch->count;total_pieces+=pieces;
         }
+        if(!error && fgets(line,sizeof(line),manifest)){
+            long count=line[0]=='L' && line[1]=='|'?strtol(line+2,&end,10):-1;
+            if(count<0 || count>64 || (*end!='\n' && *end!='\r'))error="Invalid assembly length summary.";
+            for(int i=0;!error && i<count;i++){
+                if(!fgets(line,sizeof(line),manifest)){error="Incomplete assembly length summary.";break;}
+                line[strcspn(line,"\r\n")]=0;
+                const int columns[]={3,2,4,0,1};
+                char *value=line;
+                for(int col=0;col<5;col++){
+                    size_t n=strcspn(value,"|");
+                    if(!n || n>=sizeof(length_order[i].cell[0]) || (col<4 && value[n]!='|')){
+                        error="Invalid assembly length summary row.";break;
+                    }
+                    char *next=value+n+1;
+                    value[n]=0;strcpy(length_order[i].cell[columns[col]],value);value=next;
+                }
+                if(!error){
+                    if(!strcmp(length_order[i].cell[2],"0")){
+                        strcpy(length_order[i].cell[2],"-");
+                        strcpy(length_order[i].cell[4],"Review");
+                    }
+                    length_order_count++;
+                }
+            }
+        }
         /* Remaining records can still name temporary copies after a DXF error. */
         if(error)while(fgets(line,sizeof(line),manifest)){
             strtol(line,&end,10);
@@ -482,7 +510,7 @@ static void finish_cutlist(void){
     _wremove(cutlist_result);RemoveDirectoryW(folder);
     if(error){
         for(int i=0;i<cut_group_count;i++)free_cut_group(cut_groups[i]);
-        cut_group_count=0;message(error,1);return;
+        cut_group_count=0;length_order_count=0;message(error,1);return;
     }
     if(!cut_group_count)return;
     order_cached=0;
@@ -943,6 +971,8 @@ static void workflow_controls(void){
     ShowWindow(controls[IMPORT_CUTLIST],parts?5:0);
     ShowWindow(controls[CUTLIST_GROUP],cut_group_count>1 && !ordering?5:0);
     ShowWindow(controls[ORDER_RUN],ordering?5:0);
+    ShowWindow(controls[ORDER_EXPORT],ordering?5:0);
+    EnableWindow(controls[ORDER_EXPORT],order_cached && !order_worker);
     ShowWindow(controls[ORDER_RESULTS],ordering?5:0);
     ShowWindow(order_title,ordering?5:0);ShowWindow(order_note,ordering?5:0);
     ShowWindow(order_bar,ordering && order_worker?5:0);
@@ -1033,11 +1063,47 @@ static DWORD estimate_stock(void *unused){
     }
     return 0;
 }
+static void export_stock_order(void){
+    if(!order_cached || order_worker)return;
+    copy(path,U("SheetFit Stock Order.pdf"),PATHSIZE);
+    FileDialog dialog={0};
+    dialog.size=sizeof(dialog);dialog.owner=mainwin;
+    dialog.filter=U("PDF document\0*.pdf\0");dialog.defaultExt=U("pdf");
+    dialog.file=path;dialog.fileMax=PATHSIZE;dialog.flags=0x0008080e;
+    if(!GetSaveFileNameW(&dialog))return;
+    static StockPdfRow sheets[MAX_CUT_GROUPS];
+    for(int i=0;i<order_count;i++){
+        StockPdfRow *row=&sheets[i];
+        int n=0;
+        for(;n<70 && cut_groups[i]->name[n];n++)row->cell[0][n]=(char)cut_groups[i]->name[n];
+        row->cell[0][n]=0;
+        for(int size=0;size<2;size++){
+            if(order[i].error && (size==0 || order[i].laser))strcpy(row->cell[size+1],"Review");
+            else snprintf(row->cell[size+1],sizeof(row->cell[0]),"%d",order[i].sheets[size]);
+        }
+        strcpy(row->cell[3],order[i].laser?"Laser":"Router");
+    }
+    static W temporary[PATHSIZE+4];
+    copy(temporary,path,PATHSIZE+4);append(temporary,U(".tmp"),PATHSIZE+4);
+    extern H CreateFileW(const W *,DWORD,DWORD,void *,DWORD,DWORD,H);
+    extern BOOL CloseHandle(H);
+    extern BOOL MoveFileExW(const W *,const W *,DWORD);
+    H file=CreateFileW(temporary,0x40000000u,0,NULL,1,0x80,NULL);
+    if(file==(H)(intptr_t)-1){message("Could not reserve a temporary PDF beside the chosen file.",1);return;}
+    CloseHandle(file);
+    FILE *pdf=_wfopen(temporary,U("wb"));
+    int ok=0;
+    if(pdf){ok=write_stock_pdf(pdf,sheets,order_count,length_order,length_order_count);if(fclose(pdf))ok=0;}
+    if(!ok || !MoveFileExW(temporary,path,1|8)){
+        _wremove(temporary);message("Could not save the stock order PDF.",1);return;
+    }
+    message("Stock order PDF saved.",0);
+}
 static void stock_order_finished(void){
     extern BOOL CloseHandle(H);
     CloseHandle(order_worker);order_worker=NULL;KillTimer(mainwin,4);
     order_cached=1;
-    for(int id=ADD;id<=ORDER_RUN;id++)EnableWindow(controls[id],1);
+    for(int id=ADD;id<=ORDER_EXPORT;id++)EnableWindow(controls[id],1);
     SendMessageW(controls[ORDER_RESULTS],LB_RESETCONTENT,0,0);
     SendMessageW(controls[ORDER_RESULTS],LB_ADDSTRING,0,(LP)U("Material and thickness\t1200 x 2400\t1500 x 3000\tProcess / gap"));
     for(int i=0;i<order_count;i++){
@@ -1048,6 +1114,17 @@ static void stock_order_finished(void){
         snprintf(text,sizeof(text),"\t%s\t%s\t%s",a,b,order[i].laser?"Laser / 0 mm":"Router");
         ascii(cells,text,128);append(row,cells,260);
         SendMessageW(controls[ORDER_RESULTS],LB_ADDSTRING,0,(LP)row);
+    }
+    if(length_order_count){
+        SendMessageW(controls[ORDER_RESULTS],LB_ADDSTRING,0,(LP)U(" "));
+        SendMessageW(controls[ORDER_RESULTS],LB_ADDSTRING,0,(LP)U("Structural profile / material\tStock length\tCuts\tLengths to buy"));
+        for(int i=0;i<length_order_count;i++){
+            char line[410];W row[410];StockPdfRow *p=&length_order[i];
+            snprintf(line,sizeof(line),"%s / %s\t%s mm\t%s\t%s",
+                     p->cell[0],p->cell[1],p->cell[2],p->cell[3],p->cell[4]);
+            ascii(row,line,410);SendMessageW(controls[ORDER_RESULTS],LB_ADDSTRING,0,(LP)row);
+        }
+        SendMessageW(controls[ORDER_RESULTS],LB_ADDSTRING,0,(LP)U("Length estimates exclude saw kerf and end trims."));
     }
     workflow_controls();
     message("Recommended quantities to buy. Plans are ranked by total sheet area.",0);
@@ -1085,7 +1162,7 @@ static void calculate_stock_order(void){
     order_progress_value=order_last_percent=0;
     order_worker=CreateThread(NULL,2*1024*1024,estimate_stock,NULL,0,NULL);
     if(!order_worker){KillTimer(mainwin,4);message("Could not start stock estimates.",1);return;}
-    for(int id=ADD;id<=ORDER_RUN;id++)EnableWindow(controls[id],0);
+    for(int id=ADD;id<=ORDER_EXPORT;id++)EnableWindow(controls[id],0);
     SendMessageW(controls[ORDER_RESULTS],LB_RESETCONTENT,0,0);
     SendMessageW(order_bar,1026,0,0);ShowWindow(order_bar,5);
     message("Comparing stock combinations for each material group...",0);
@@ -1247,7 +1324,8 @@ static void position(int width,int height){
     int preview_top=workflow==FLOW_SIMULATE && sim_visible?176:103;
     MoveWindow(view,377,preview_top,width-397,height-preview_top-85,1);
     MoveWindow(status,20,height-32,width-40,22,1);
-    MoveWindow(controls[ORDER_RUN],width-158,70,138,30,1);
+    MoveWindow(controls[ORDER_RUN],width-302,70,138,30,1);
+    MoveWindow(controls[ORDER_EXPORT],width-158,70,138,30,1);
     MoveWindow(order_bar,20,104,width-40,9,1);
     MoveWindow(controls[ORDER_RESULTS],20,141,width-40,height-198,1);
     MoveWindow(page_label,377,height-64,width-738,25,1);
@@ -1292,7 +1370,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             if(w==PARTS || w==SHEETS){((MeasureItem *)l)->height=24;return 1;}break;
         case 0x2b: /* WM_DRAWITEM */
             if(w==PARTS || w==SHEETS){draw_part_row((const DrawItem *)l);return 1;}
-            if(w>=ADD && w<=ORDER_RUN){draw_action((const DrawItem *)l);return 1;}break;
+            if(w>=ADD && w<=ORDER_EXPORT){draw_action((const DrawItem *)l);return 1;}break;
         case WM_GETMINMAXINFO:{
             MinMax *m=(MinMax *)l;m->minTrack=(XY){965,733};return 0;
         }
@@ -1394,6 +1472,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
                 case SIM_ROUTER:send_current_job();break;
                 case FLOW_ORDER:show_stock_order();break;
                 case ORDER_RUN:calculate_stock_order();break;
+                case ORDER_EXPORT:export_stock_order();break;
                 case FLOW_PARTS:case FLOW_NEST:case FLOW_SIMULATE:case FLOW_SEND:set_workflow(id);break;
                 case FLOW_NEXT:advance_workflow();break;
                 case SIM_PLAY:toggle_playback();break;
@@ -1448,7 +1527,8 @@ static void build_ui(void){
     order_note=label(U("Order the quantities shown in both columns. Router groups use 1200 x 2400 only."),24,116,820);
     control(U("LISTBOX"),U(""),ORDER_RESULTS,20,141,900,350,TAB|0x00200081u,0);
     const int tabs[]={158,242,326};SendMessageW(controls[ORDER_RESULTS],0x192,3,(LP)tabs);
-    button(U("Recalculate"),ORDER_RUN,797,70,138);
+    button(U("Recalculate"),ORDER_RUN,655,70,138);
+    button(U("Export PDF..."),ORDER_EXPORT,797,70,138);
     order_bar=control(U("msctls_progress32"),U(""),0,20,104,925,9,1,0);
     ShowWindow(order_bar,0);
     send_info=control(U("STATIC"),U("Choose the selected sheet for transfer, or save its NC file for ToolPath."),0,20,78,322,40,0,0);

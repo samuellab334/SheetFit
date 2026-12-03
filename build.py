@@ -31,7 +31,7 @@ LIBRARIES = {
     "COMDLG32.dll": "GetOpenFileNameW GetSaveFileNameW CommDlgExtendedError",
     "SHELL32.dll": "DragAcceptFiles DragQueryFileW DragFinish",
     "msvcrt.dll": """_wfopen _wremove _snprintf malloc pow floor ceil memset abs sqrt atan2 calloc cos fabs fclose ferror fgets
-        fmod fprintf fputs free memcpy memmove qsort realloc sin strcmp strcpy strlen strcspn strspn
+        fmod fprintf fputs free fputc ftell fseek memcpy memmove qsort realloc sin strcmp strcpy strlen strcspn strspn
         strtod strtol""",
 }
 
@@ -40,10 +40,13 @@ def run(*args):
 
 objects = []
 for script in ("update", "cutlist"):
+    lines = (ROOT / (script + ".ps1")).read_text().splitlines(keepends=True)
+    if script == "cutlist":
+        lines = [line.strip() + "\n" for line in lines if line.strip() and not line.lstrip().startswith("#")]
     (WORK / (script + "_script.inc")).write_text("\n".join(
-        "u" + json.dumps(line) for line in (ROOT / (script + ".ps1")).read_text().splitlines(keepends=True)
+        "u" + json.dumps(line) for line in lines
     ) + "\n")
-for source in ["nest", "nc_check", "cam", "sim", "sim_render", "offline_send", "router_usb", "update", "win"]:
+for source in ["nest", "nc_check", "cam", "sim", "sim_render", "offline_send", "router_usb", "stock_pdf", "update", "win"]:
     obj = source + ".o"
     run("gcc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-mabi=ms",
         "-mno-red-zone", "-fpie", "-ffreestanding", "-fno-ident", "-fno-asynchronous-unwind-tables",

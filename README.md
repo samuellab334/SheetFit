@@ -12,6 +12,8 @@ Start with an empty Parts list and choose **Import Cut List**. Select a ZIP or e
 
 After importing a cut list, open **Stock Order** to compare sheet counts for 1200 x 2400 mm and 1500 x 3000 mm. Each row recommends quantities to buy for a single plan, allowing mixed sizes for laser groups and only 1200 x 2400 mm for router groups. SheetFit ranks the layouts it finds by their total purchased sheet area. Estimates use a zero part gap for steel and aluminium up to 6 mm and retain the configured part gap for router materials. The sheet border applies to both.
 
+**Export PDF** saves the sheet purchase quantities and any structural length quantities found in a supported Assembly PDF cut list. Structural orders keep profiles and materials separate and use 6500 mm aluminium and 8000 mm steel stock. Length estimates exclude saw kerf and end trims.
+
 ## Build and release
 
 On x86-64 Linux or WSL with Python 3, GCC, and GNU binutils with the i386pep target, run `python3 build.py`. For a release, update `SHEETFIT_VERSION` in `update.h`, then publish a stable GitHub release tagged with `v` followed by the version (for example, `v1.32`). Attach the built executable as `SheetFit.exe`.

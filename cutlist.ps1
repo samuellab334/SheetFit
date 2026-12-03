@@ -1,11 +1,8 @@
-function Get-CutListRows([byte[]]$Pdf) {
-    # This reader supports the positioned text in the supplied Sheet Metal Order List.
+function Get-PdfStreams([byte[]]$Pdf) {
     $latin = [Text.Encoding]::GetEncoding(28591)
     $raw = $latin.GetString($Pdf)
-    $rows = @{}
-    $expected = $null
-    foreach ($m in [regex]::Matches($raw, '<<\s*/Filter\s*/FlateDecode\s*/Length\s+(\d+)\s*>>\s*stream\r?\n')) {
-        $length = [int]$m.Groups[1].Value
+    foreach ($m in [regex]::Matches($raw, '<<\s*(?:/Filter\s*/FlateDecode\s*/Length\s+(\d+)|/Length\s+(\d+)\s*/Filter\s*/FlateDecode)\s*>>\s*stream\r?\n')) {
+        $length = [int]($m.Groups[1].Value + $m.Groups[2].Value)
         $offset = $m.Index + $m.Length
         if ($length -lt 7 -or $length -gt 500000 -or $offset + $length -gt $Pdf.Length) { continue }
         $inputStream = [IO.MemoryStream]::new($Pdf,$offset+2,$length-6)
@@ -19,6 +16,13 @@ function Get-CutListRows([byte[]]$Pdf) {
             }
             $content = $latin.GetString($output.ToArray())
         } finally { $deflate.Dispose(); $inputStream.Dispose() }
+        $content
+    }
+}
+
+function Get-CutListRows([byte[]]$Pdf) {
+    $rows=@{};$expected=$null
+    foreach ($content in Get-PdfStreams $Pdf) {
         $lines = @{}
         foreach ($cell in [regex]::Matches($content,'(?s)1 0 0 1 ([\d.]+) ([\d.]+) Tm(?:(?!\bET\b).)*?\[(.*?)\]\s*TJ')) {
             $x = [double]::Parse($cell.Groups[1].Value,[cultureinfo]::InvariantCulture)
@@ -47,6 +51,66 @@ function Get-CutListRows([byte[]]$Pdf) {
     return @($rows.Values)
 }
 
+function Get-LengthRows([byte[]]$Pdf) {
+    foreach ($content in Get-PdfStreams $Pdf) {
+        $lines=@{};$header=@{}
+        foreach ($cell in [regex]::Matches($content,'(?s)(?:^|\bBT\s+)(?:(?!\bET\b|\bTm\b).)*?\b0 [\d.]+ -[\d.]+ 0 ([\d.]+) ([\d.]+) Tm(?:(?!\bET\b|\bTm\b).)*?(\[(?:[^\]]|\\\])*\]\s*TJ|\((?:\\.|[^\\()])*\)\s*Tj)')) {
+            $x=$cell.Groups[1].Value
+            $y=[double]::Parse($cell.Groups[2].Value,[cultureinfo]::InvariantCulture)
+            $value=(-join @([regex]::Matches($cell.Groups[3].Value,'\(((?:\\.|[^\\()])*)\)') | ForEach-Object {
+                $_.Groups[1].Value -replace '\\([()\\])','$1'
+            })).Trim()
+            $col=if($y -ge 25 -and $y -le 58){'item'}elseif($y -ge 80 -and $y -le 115){'part'}elseif($y -ge 150 -and $y -le 180){'profile'}elseif($y -ge 215 -and $y -le 260){'material'}elseif($y -ge 282 -and $y -le 325){'length'}elseif($y -ge 340 -and $y -le 395){'qty'}
+            if(!$col){continue}
+            if(!$lines.ContainsKey($x)){$lines[$x]=@{}}
+            $lines[$x][$col]=$value
+            $col=$null
+        }
+        $found=@($lines.Values | Where-Object {$_.profile -eq 'RawMaterial' -and $_.qty -eq 'Quantity' -and $_.length -eq 'Length'})
+        if(!$found.Count){continue}
+        $items=@{}
+        foreach($row in $lines.Values){
+            if($row.item -notmatch '^\d+$'){continue}
+            if($row.part -notmatch '^[A-Z0-9_-]+$' -or !$row.profile -or !$row.material -or
+               $row.length -notmatch '^(\d+(?:\.\d+)?)\s*mm$' -or $row.qty -notmatch '^[1-9]\d{0,2}$'){
+                throw 'A structural length row could not be read. Check the assembly cut list.'
+            }
+            $item=[int]$row.item
+            if($items.ContainsKey($item)){throw 'Duplicate item number in assembly length cut list.'}
+            $items[$item]=[pscustomobject]@{Profile=$row.profile;Material=$row.material;
+                Length=[double]::Parse(($row.length -replace '\s*mm$',''),[cultureinfo]::InvariantCulture);Quantity=[int]$row.qty}
+        }
+        for($item=1;$item -le $items.Count;$item++){
+            if(!$items.ContainsKey($item)){throw 'A numbered item is missing from the assembly length cut list.'}
+            $items[$item]
+        }
+    }
+}
+function Get-LengthOrders($Package,[bool]$Zip) {
+    $rows=@(foreach($drawing in $Package.Assembly){
+        if($drawing.Length -gt 12000000){throw 'An assembly drawing exceeds the PDF size limit.'}
+        if($Zip){$stream=$drawing.Open();try{$memory=[IO.MemoryStream]::new();$stream.CopyTo($memory);$bytes=$memory.ToArray()}finally{$stream.Dispose()}}
+        else {$bytes=[IO.File]::ReadAllBytes($drawing.FullName)}
+        Get-LengthRows $bytes
+    })
+    foreach($group in $rows | Group-Object Profile,Material | Sort-Object Name){
+        $part=$group.Group[0]
+        $stock=if($part.Material -match '^Alumini?um\b'){6500}elseif($part.Material -match '\bsteel\b'){8000}else{0}
+        $offcuts=[Collections.Generic.List[double]]::new()
+        $qty=0
+        foreach($cut in $group.Group | Sort-Object Length -Descending){
+            $qty+=$cut.Quantity
+            if($cut.Length -le 0 -or $cut.Length -gt $stock){$offcuts.Clear();$stock=0;continue}
+            for($q=0;$q -lt $cut.Quantity;$q++){
+                $i=0
+                while($i -lt $offcuts.Count -and $offcuts[$i]+1e-8 -lt $cut.Length){$i++}
+                if($i -eq $offcuts.Count){$offcuts.Add($stock)}
+                $offcuts[$i]-=$cut.Length
+            }
+        }
+        '{0}|{1}|{2}|{3}|{4}' -f $qty,$stock,$offcuts.Count,($part.Profile -replace '[\x00-\x1f|]',' '),($part.Material -replace '[\x00-\x1f|]',' ')
+    }
+}
 function Read-CutPackage($Source,[bool]$Zip) {
     if ($Zip) {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -56,12 +120,12 @@ function Read-CutPackage($Source,[bool]$Zip) {
             if ($lists.Count -ne 1 -or $lists[0].Length -gt 12000000) { throw 'Select a package containing one Sheet Metal Order List PDF.' }
             $stream = $lists[0].Open()
             try { $memory = [IO.MemoryStream]::new(); $stream.CopyTo($memory); $pdf = $memory.ToArray() } finally { $stream.Dispose() }
-            return @{ Rows=@(Get-CutListRows $pdf); Files=@($archive.Entries | Where-Object Name -like '*.dxf'); Archive=$archive }
+            return @{ Rows=@(Get-CutListRows $pdf); Files=@($archive.Entries | Where-Object Name -like '*.dxf'); Archive=$archive; Assembly=@($archive.Entries | Where-Object FullName -match '(?:^|/)Assembly/[^/]+\.pdf$') }
         } catch { $archive.Dispose(); throw }
     }
     $lists = @(Get-ChildItem -LiteralPath $Source -Recurse -File -Filter '*Sheet Metal*Order List.pdf')
     if ($lists.Count -ne 1 -or $lists[0].Length -gt 12000000) { throw 'Select a project folder containing one Sheet Metal Order List PDF.' }
-    return @{Rows=@(Get-CutListRows ([IO.File]::ReadAllBytes($lists[0].FullName))); Files=@(Get-ChildItem -LiteralPath $Source -Recurse -File -Filter '*.dxf')}
+    return @{Rows=@(Get-CutListRows ([IO.File]::ReadAllBytes($lists[0].FullName))); Files=@(Get-ChildItem -LiteralPath $Source -Recurse -File -Filter '*.dxf'); Assembly=@(Get-ChildItem -LiteralPath $Source -Recurse -File -Filter '*.pdf' | Where-Object {$_.Directory.Name -eq 'Assembly'})}
 }
 
 function Select-CutGroup($Rows) {
@@ -136,6 +200,9 @@ function Import-CutList($Output,[int]$Capacity,[int]$Pieces) {
                 $manifest+=('{0}|{1}' -f $row.Quantity,$row.Part)
             }
         }
+        $lengthOrders=@(Get-LengthOrders $package $zip)
+        $manifest+=("L|"+$lengthOrders.Count)
+        $manifest+=$lengthOrders
         [IO.File]::WriteAllLines($Output,$manifest,[Text.Encoding]::ASCII)
     } catch {
         if ($folder -and [IO.Directory]::Exists($folder)) { [IO.Directory]::Delete($folder,$true) }
