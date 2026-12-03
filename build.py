@@ -29,9 +29,10 @@ LIBRARIES = {
     "GDI32.dll": """CreateFontW SetBkColor SetTextColor SetBkMode GetStockObject CreateSolidBrush CreatePen SelectObject DeleteObject
         MoveToEx LineTo Polygon StretchDIBits SetStretchBltMode SetBrushOrgEx""",
     "COMDLG32.dll": "GetOpenFileNameW GetSaveFileNameW CommDlgExtendedError",
-    "SHELL32.dll": "DragAcceptFiles DragQueryFileW DragFinish",
+    "SHELL32.dll": "DragAcceptFiles DragQueryFileW DragFinish ShellExecuteW",
+    "WINHTTP.dll": "WinHttpOpen WinHttpConnect WinHttpOpenRequest WinHttpSetTimeouts WinHttpSendRequest WinHttpReceiveResponse WinHttpReadData WinHttpQueryHeaders WinHttpCloseHandle",
     "msvcrt.dll": """_wfopen _wremove _snprintf malloc pow floor ceil memset abs sqrt atan2 calloc cos fabs fclose ferror fgets
-        fmod fprintf fputs free fputc ftell fseek memcpy memmove qsort realloc sin strcmp strcpy strlen strcspn strspn
+        fmod fprintf fputs free fputc ftell fseek memcpy memmove qsort realloc sin strcmp strcpy strlen strcspn strspn strstr
         strtod strtol""",
 }
 

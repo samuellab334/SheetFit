@@ -1,6 +1,7 @@
 #include "update.h"
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef uint16_t W;
 typedef uint32_t D;
@@ -13,15 +14,9 @@ typedef struct {
 } Startup;
 typedef struct { void *process,*thread; D pid,tid; } Process;
 
-extern D GetModuleFileNameW(void *,W *,D);
 extern unsigned GetSystemDirectoryW(W *,unsigned);
-extern D GetCurrentProcessId(void);
 extern int CreateProcessW(const W *,W *,void *,void *,int,D,void *,const W *,Startup *,Process *);
 extern int CloseHandle(void *);
-
-static const W updater[]=
-#include "update_script.inc"
-;
 
 static W *append(W *out,const W *text){
     while(*text)*out++=*text++;
@@ -83,25 +78,65 @@ void *start_cutlist_import(const uint16_t *path){
     free(script);
     return process;
 }
-void check_for_update(void){
-    W path[1024],digits[10];
-    unsigned length=GetModuleFileNameW(NULL,path,1024);
-    if(!length || length>=1024)return;
-    W *script=malloc(sizeof(updater)+4600);
-    if(!script)return;
-    W *end=append(script,updater);
-    end=append(end,u"\nUpdate-SheetFit '");
-    for(unsigned i=0;i<length;i++){
-        *end++=path[i];
-        if(path[i]=='\'')*end++='\'';
+extern void *WinHttpOpen(const W *,D,const W *,const W *,D);
+extern void *WinHttpConnect(void *,const W *,uint16_t,D);
+extern void *WinHttpOpenRequest(void *,const W *,const W *,const W *,const W *,const W *const *,D);
+extern int WinHttpSetTimeouts(void *,int,int,int,int);
+extern int WinHttpSendRequest(void *,const W *,D,void *,D,D,uintptr_t);
+extern int WinHttpReceiveResponse(void *,void *);
+extern int WinHttpReadData(void *,void *,D,D *);
+extern int WinHttpQueryHeaders(void *,D,const W *,void *,D *,D *);
+extern int WinHttpCloseHandle(void *);
+extern void *CreateThread(void *,size_t,D (*)(void *),void *,D,D *);
+extern int MessageBoxW(void *,const W *,const W *,D);
+extern intptr_t ShellExecuteW(void *,const W *,const W *,const W *,const W *,int);
+
+static int newer_release(const char *body){
+    const char *tag=strstr(body,"\"tag_name\"");
+    if(!tag)return 0;
+    tag+=10;
+    while(*tag==' ' || *tag=='\t')tag++;
+    if(*tag++!=':')return 0;
+    while(*tag==' ' || *tag=='\t')tag++;
+    if(tag[0]!='"' || tag[1]!='v' || tag[2]<'0' || tag[2]>'9')return 0;
+    char *end;
+    long major=strtol(tag+2,&end,10);
+    if(*end!='.' || end[1]<'0' || end[1]>'9')return 0;
+    long minor=strtol(end+1,&end,10);
+    long patch=0;
+    if(*end=='.' && end[1]>='0' && end[1]<='9')patch=strtol(end+1,&end,10);
+    return *end=='"' && (major>SHEETFIT_MAJOR || (major==SHEETFIT_MAJOR &&
+          (minor>SHEETFIT_MINOR || (minor==SHEETFIT_MINOR && patch>0))));
+}
+static D check_release(void *unused){
+    (void)unused;
+    int update=0;
+    void *session=WinHttpOpen(u"SheetFit",0,NULL,NULL,0);
+    if(!session)return 0;
+    WinHttpSetTimeouts(session,3000,3000,4000,4000);
+    void *connection=WinHttpConnect(session,u"api.github.com",443,0);
+    void *request=connection?WinHttpOpenRequest(connection,u"GET",
+        u"/repos/samuellab334/SheetFit/releases/latest",NULL,NULL,NULL,0x00800000u):NULL;
+    if(request && WinHttpSendRequest(request,NULL,0,NULL,0,0,0) && WinHttpReceiveResponse(request,NULL)){
+        D status=0,size=sizeof(status);
+        if(WinHttpQueryHeaders(request,0x20000000u|19u,NULL,&status,&size,NULL) && status==200){
+            char body[8193];D read=0,total=0;
+            do{
+                if(!WinHttpReadData(request,body+total,8192-total,&read))break;
+                total+=read;body[total]=0;
+                update=newer_release(body);
+            }while(!update && read && total<8192);
+        }
     }
-    end=append(end,u"' ");
-    D pid=GetCurrentProcessId();
-    unsigned n=0;
-    do { digits[n++]=(W)('0'+pid%10);pid/=10; } while(pid);
-    while(n)*end++=digits[--n];
-    end=append(end,u" '" SHEETFIT_VERSION u"'\n");
-    void *process=launch_powershell(script,(size_t)(end-script));
-    if(process)CloseHandle(process);
-    free(script);
+    if(request)WinHttpCloseHandle(request);
+    if(connection)WinHttpCloseHandle(connection);
+    WinHttpCloseHandle(session);
+    if(update && MessageBoxW(NULL,u"A newer SheetFit version is available. Open its GitHub download page?",
+                             u"SheetFit Update",0x10124)==6)
+        ShellExecuteW(NULL,u"open",u"https://github.com/samuellab334/SheetFit/releases/latest",NULL,NULL,1);
+    return 0;
+}
+void check_for_update(void){
+    void *thread=CreateThread(NULL,0,check_release,NULL,0,NULL);
+    if(thread)CloseHandle(thread);
 }

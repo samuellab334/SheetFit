@@ -3,7 +3,8 @@
 
 #include <stdint.h>
 
-#define SHEETFIT_VERSION u"1.53"
+#define SHEETFIT_MAJOR 1
+#define SHEETFIT_MINOR 54
 
 void check_for_update(void);
 void *start_cutlist_import(const uint16_t *path);
