@@ -6,7 +6,7 @@ Download `SheetFit.exe` from GitHub Releases and keep it in a folder you can wri
 
 ## Import a cut list
 
-Start with an empty Parts list and choose **Import Cut List**. Select a ZIP or extracted project folder with a supported Sheet Metal Order List PDF and matching DXFs, then choose one thickness and material group. SheetFit uses the Total Qty column. The importer supports the positioned-text PDF layout used by the supplied project format.
+Start with an empty Parts list and choose **Import Cut List**. Select a ZIP or extracted project folder with a supported Sheet Metal Order List PDF and matching DXFs, then choose one thickness and material group or **Import All**. With Import All, use the group selector to nest and review each group separately. SheetFit retains the nests while the window is open. SheetFit uses the Total Qty column. The importer supports the positioned-text PDF layout used by the supplied project format.
 
 ## Build and release
 

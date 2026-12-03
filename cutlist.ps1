@@ -71,9 +71,10 @@ function Select-CutGroup($Rows) {
     $form.Text='Import Sheet Metal Cut List'; $form.Width=470; $form.Height=178
     $form.StartPosition='CenterScreen';$form.TopMost=$true
     $label=[Windows.Forms.Label]::new()
-    $label.Text='Choose one thickness and material';$label.SetBounds(16,14,410,22)
+    $label.Text='Choose one group or import all groups separately';$label.SetBounds(16,14,410,22)
     $list=[Windows.Forms.ComboBox]::new()
     $list.DropDownStyle='DropDownList';$list.SetBounds(16,42,416,27)
+    [void]$list.Items.Add("Import All ($($groups.Count) separate groups)")
     foreach ($group in $groups) {
         $part=$group.Group[0];$quantity=($group.Group | Measure-Object Quantity -Sum).Sum
         [void]$list.Items.Add(('{0:g} mm {1} ({2} DXFs, {3} pieces)' -f $part.Thickness,$part.Material,$group.Count,$quantity))
@@ -83,7 +84,7 @@ function Select-CutGroup($Rows) {
     $cancel=[Windows.Forms.Button]::new();$cancel.Text='Cancel';$cancel.DialogResult='Cancel';$cancel.SetBounds(348,83,84,29)
     $form.AcceptButton=$ok;$form.CancelButton=$cancel
     $form.Controls.AddRange(@($label,$list,$ok,$cancel))
-    try { if ($form.ShowDialog() -eq 'OK') { return $groups[$list.SelectedIndex].Group } } finally { $form.Dispose() }
+    try { if ($form.ShowDialog() -eq 'OK') { if ($list.SelectedIndex -eq 0) { return $groups }; return $groups[$list.SelectedIndex-1] } } finally { $form.Dispose() }
 }
 
 function Import-CutList($Output,[int]$Capacity,[int]$Pieces) {
@@ -103,26 +104,36 @@ function Import-CutList($Output,[int]$Capacity,[int]$Pieces) {
             try { if ($dialog.ShowDialog() -ne 'OK') {return};$source=$dialog.SelectedPath } finally {$dialog.Dispose()}
         }
         $package=Read-CutPackage $source $zip
-        $rows=@(Select-CutGroup $package.Rows)
-        if (!$rows.Count) {return}
-        if ($rows.Count -gt $Capacity -or ($rows | Measure-Object Quantity -Sum).Sum -gt $Pieces) {throw 'This group would exceed the remaining part or quantity limit for the job.'}
+        $groups=@(Select-CutGroup $package.Rows)
+        if (!$groups.Count) {return}
+        if ($groups.Count -gt 64) {throw 'This import supports up to 64 material and thickness groups.'}
         $files=@{}
-        foreach ($row in $rows) {
-            $found=@($package.Files | Where-Object Name -eq ($row.Part+'.dxf'))
-            if ($found.Count -ne 1) {throw "Expected one DXF for $($row.Part); found $($found.Count)."}
-            if ($found[0].Length -le 0 -or $found[0].Length -gt 16000000) {throw "Unsupported DXF size for $($row.Part)."}
-            $files[$row.Part]=$found[0]
+        foreach ($group in $groups) {
+            if ($group.Count -gt $Capacity -or ($group.Group | Measure-Object Quantity -Sum).Sum -gt $Pieces) {
+                throw "Group $($group.Name) exceeds the part or quantity limit."
+            }
+            foreach ($row in $group.Group) {
+                $found=@($package.Files | Where-Object Name -eq ($row.Part+'.dxf'))
+                if ($found.Count -ne 1) {throw "Expected one DXF for $($row.Part); found $($found.Count)."}
+                if ($found[0].Length -le 0 -or $found[0].Length -gt 16000000) {throw "Unsupported DXF size for $($row.Part)."}
+                $files[$row.Part]=$found[0]
+            }
         }
         $folder=$Output+'.parts'
         [void][IO.Directory]::CreateDirectory($folder)
-        $material = if ($rows[0].Material -match '^Alumini?um\b') { 'A' }
-                    elseif ($rows[0].Material -match '^Form[- ]?Ply\b') { 'P' } else { 'X' }
-        $manifest=@(('{0}|{1}|{2}' -f $rows.Count,$rows[0].Thickness.ToString([cultureinfo]::InvariantCulture),$material))
-        foreach ($row in $rows) {
-            $dest=Join-Path $folder ($row.Part+'.dxf')
-            if ($zip) {[IO.Compression.ZipFileExtensions]::ExtractToFile($files[$row.Part],$dest)}
-            else {[IO.File]::Copy($files[$row.Part].FullName,$dest)}
-            $manifest+=('{0}|{1}' -f $row.Quantity,$row.Part)
+        $manifest=@([string]$groups.Count)
+        foreach ($group in $groups) {
+            $part=$group.Group[0]
+            $material = if ($part.Material -match '^Alumini?um\b') { 'A' }
+                        elseif ($part.Material -match '^Form[- ]?Ply\b') { 'P' } else { 'X' }
+            $label=$part.Material -replace '[\x00-\x1f|]',' '
+            $manifest+=('{0}|{1}|{2}|{3}' -f $group.Count,$part.Thickness.ToString([cultureinfo]::InvariantCulture),$material,$label)
+            foreach ($row in $group.Group) {
+                $dest=Join-Path $folder ($row.Part+'.dxf')
+                if ($zip) {[IO.Compression.ZipFileExtensions]::ExtractToFile($files[$row.Part],$dest)}
+                else {[IO.File]::Copy($files[$row.Part].FullName,$dest)}
+                $manifest+=('{0}|{1}' -f $row.Quantity,$row.Part)
+            }
         }
         [IO.File]::WriteAllLines($Output,$manifest,[Text.Encoding]::ASCII)
     } catch {

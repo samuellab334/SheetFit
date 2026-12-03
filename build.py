@@ -31,7 +31,7 @@ LIBRARIES = {
     "COMDLG32.dll": "GetOpenFileNameW GetSaveFileNameW CommDlgExtendedError",
     "SHELL32.dll": "DragAcceptFiles DragQueryFileW DragFinish",
     "msvcrt.dll": """_wfopen _wremove _snprintf malloc pow floor ceil memset abs sqrt atan2 calloc cos fabs fclose ferror fgets
-        fmod fprintf fputs free memcpy memmove qsort realloc sin strcmp strcpy strlen
+        fmod fprintf fputs free memcpy memmove qsort realloc sin strcmp strcpy strlen strcspn strspn
         strtod strtol""",
 }
 

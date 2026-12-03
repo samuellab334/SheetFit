@@ -81,7 +81,7 @@ enum { ADD=100, PARTS, QTY, APPLY, REMOVE_PART, WIDTH, HEIGHT, MARGIN, GAP,
        RUN, PREV, NEXT, STOCK, SAVE, CAM_MATERIAL, CAM_STOCK, CAM_THROUGH, CAM_TOOL,
        CAM_STEP, CAM_SAVE, SIM_PLAY, SIM_RESTART, SIM_SPEED,
        SIM_VIEW, SIM_CLAMP, SIM_HEIGHT, SIM_CLEAR, SIM_SEND_OFFLINE, SIM_AMC_TEST, SIM_ROUTER,
-       FLOW_PARTS, FLOW_NEST, FLOW_SIMULATE, FLOW_SEND, FLOW_NEXT, IMPORT_CUTLIST };
+       FLOW_PARTS, FLOW_NEST, FLOW_SIMULATE, FLOW_SEND, FLOW_NEXT, IMPORT_CUTLIST, CUTLIST_GROUP };
 enum { WM_DESTROY=2, WM_SIZE=5, WM_PAINT=15, WM_GETMINMAXINFO=36,
        WM_COMMAND=273, WM_DROPFILES=563, LB_ADDSTRING=384, LB_SETCURSEL=390,
        LB_GETCURSEL=392, LB_RESETCONTENT=388, EM_SETLIMITTEXT=197,
@@ -92,7 +92,7 @@ enum { WM_DESTROY=2, WM_SIZE=5, WM_PAINT=15, WM_GETMINMAXINFO=36,
 #define RGB(r,g,b) ((DWORD)((r)|((g)<<8)|((b)<<16)))
 #define PATHSIZE 32768
 static const W *title=U("SheetFit");
-static H instance,mainwin,view,font,heading,brand,status,page_label,controls[IMPORT_CUTLIST+1];
+static H instance,mainwin,view,font,heading,brand,status,page_label,controls[CUTLIST_GROUP+1];
 static H paper_brush,field_brush;
 static const DWORD ink=RGB(24,42,57),muted=RGB(78,101,119),paper=RGB(255,255,255);
 static const DWORD field=RGB(241,246,249),accent=RGB(0,101,96);
@@ -109,6 +109,18 @@ static CamMaterial selected_material;
 static int cutlist_unknown_material;
 static H cutlist_process;
 static W cutlist_result[260];
+enum { MAX_CUT_GROUPS=64 };
+static const int group_fields[]={WIDTH,HEIGHT,MARGIN,GAP,CAM_STOCK,CAM_THROUGH,CAM_TOOL,CAM_STEP};
+typedef struct {
+    Part parts[MAX_PARTS];
+    W paths[MAX_PARTS][260],input[8][48],name[128];
+    Nest nest;
+    Settings setup;
+    CamMaterial material;
+    int count,sheet,valid,unknown,rotate,legacy;
+} CutGroup;
+static CutGroup *cut_groups[MAX_CUT_GROUPS];
+static int cut_group_count,active_group=-1,restoring_group;
 static int cam_sheet=-1;
 static CamSim simulation;
 static SimImage sim_image;
@@ -311,7 +323,7 @@ extern UINT GetTempFileNameW(const W *,const W *,UINT,W *);
 extern BOOL RemoveDirectoryW(const W *);
 
 static void start_cutlist(void){
-    if(part_count || extras){message("Clear the existing parts before importing a cut-list group.",1);return;}
+    if(part_count || extras || cut_group_count){message("Start with an empty Parts list before importing a cut-list group.",1);return;}
     W temp[260];
     DWORD size=GetTempPathW(260,temp);
     if(!size || size>=240 || !GetTempFileNameW(temp,U("SFC"),0,cutlist_result)){
@@ -326,78 +338,157 @@ static void start_cutlist(void){
     }
     EnableWindow(mainwin,0);
 }
+static void free_cut_group(CutGroup *group){
+    for(int i=0;i<group->count;i++)free_part(&group->parts[i]);
+    free(group);
+}
+static void load_cut_group(int index){
+    if(index==active_group || index<0 || index>=cut_group_count)return;
+    if(active_group>=0){
+        CutGroup *old=cut_groups[active_group];
+        memcpy(old->parts,parts,sizeof(old->parts));
+        memcpy(old->paths,paths,sizeof(old->paths));
+        old->count=part_count;old->sheet=sheet;old->valid=valid;old->nest=nest;old->setup=setup;
+        old->material=selected_material;old->unknown=cutlist_unknown_material;
+        old->rotate=(int)SendMessageW(controls[ROTATE],BM_GETCHECK,0,0);
+        old->legacy=(int)SendMessageW(controls[LEGACY],BM_GETCHECK,0,0);
+        for(unsigned i=0;i<sizeof(group_fields)/sizeof(*group_fields);i++)
+            GetWindowTextW(controls[group_fields[i]],old->input[i],48);
+    }
+    clear_cam();
+    active_group=index;
+    CutGroup *group=cut_groups[index];
+    memcpy(parts,group->parts,sizeof(group->parts));
+    memcpy(paths,group->paths,sizeof(group->paths));
+    part_count=group->count;
+    group->count=0; /* The active group is owned by the live Parts list. */
+    sheet=group->sheet;valid=group->valid;nest=group->nest;setup=group->setup;
+    required_count=valid?nest.count:0;
+    selected_material=group->material;cutlist_unknown_material=group->unknown;
+    restoring_group=1;
+    SendMessageW(controls[CAM_MATERIAL],0x14e,cutlist_unknown_material?(WP)-1:(WP)selected_material,0);
+    for(unsigned i=0;i<sizeof(group_fields)/sizeof(*group_fields);i++)
+        SetWindowTextW(controls[group_fields[i]],group->input[i]);
+    SendMessageW(controls[ROTATE],BM_SETCHECK,group->rotate,0);
+    SendMessageW(controls[LEGACY],BM_SETCHECK,group->legacy,0);
+    restoring_group=0;
+    if(workflow>=FLOW_SIMULATE)workflow=FLOW_NEST;
+    show_sheet=valid && workflow==FLOW_NEST;
+    SendMessageW(controls[SHEETS],LB_RESETCONTENT,0,0);
+    if(valid){
+        int counts[MAX_ITEMS]={0};
+        for(int i=0;i<nest.count;i++)counts[nest.placed[i].sheet]++;
+        for(int i=0;i<nest.sheets;i++){
+            W wide[80];char row[80];
+            snprintf(row,sizeof(row),"Sheet %d    |    %d parts",i+1,counts[i]);
+            ascii(wide,row,80);SendMessageW(controls[SHEETS],LB_ADDSTRING,0,(LP)wide);
+        }
+        SendMessageW(controls[SHEETS],LB_SETCURSEL,sheet,0);
+    }
+    part_list(show_sheet?-1:part_count?0:-1);update_preview();
+}
 static void finish_cutlist(void){
     extern BOOL CloseHandle(H);
     CloseHandle(cutlist_process);cutlist_process=NULL;KillTimer(mainwin,3);EnableWindow(mainwin,1);
     FILE *manifest=_wfopen(cutlist_result,U("rb"));
     W folder[270];
     copy(folder,cutlist_result,270);append(folder,U(".parts"),270);
-    char line[128],*end;
-    int count=0,loaded=0,pieces=0;
-    double thickness=0;
-    char material=0;
+    char line[256],*end;
+    int total_pieces=0,total_dxfs=0;
     const char *error=NULL;
     if(manifest && fgets(line,sizeof(line),manifest)){
-        long n=strtol(line,&end,10);
-        if(n>=1 && n<=MAX_PARTS && *end=='|'){
-            thickness=strtod(end+1,&end);
-            if(*end=='|' && isfinite(thickness) && thickness>0){
-                material=end[1];
-                if(material=='A' || material=='P' || material=='X')count=(int)n;
+        long groups=strtol(line,&end,10);
+        if(groups<1 || groups>MAX_CUT_GROUPS || (*end!='\r' && *end!='\n'))
+            error="Could not read the cut-list group count.";
+        for(int group=0;!error && group<groups;group++){
+            if(!fgets(line,sizeof(line),manifest)){error="The cut-list group is incomplete.";break;}
+            long count=strtol(line,&end,10);
+            double thickness=*end=='|'?strtod(end+1,&end):0;
+            char material=*end=='|'?end[1]:0;
+            if(count<1 || count>MAX_PARTS || !isfinite(thickness) || thickness<=0 ||
+               (material!='A' && material!='P' && material!='X') || end[2]!='|'){
+                error="Could not read the cut-list group.";break;
             }
+            CutGroup *batch=calloc(1,sizeof(*batch));
+            if(!batch){error="Out of memory importing cut-list groups.";break;}
+            cut_groups[cut_group_count++]=batch;
+            batch->material=material=='P'?CAM_FORM_PLY:CAM_ALUMINIUM;batch->unknown=material=='X';
+            char *label=end+3;
+            label[strcspn(label,"\r\n")]=0;
+            char text[128];
+            snprintf(text,sizeof(text),"%.3g mm %.95s",thickness,label);ascii(batch->name,text,128);
+            for(unsigned i=0;i<sizeof(group_fields)/sizeof(*group_fields);i++)
+                GetWindowTextW(controls[group_fields[i]],batch->input[i],48);
+            snprintf(text,sizeof(text),"%.3f",thickness);ascii(batch->input[4],text,48);
+            snprintf(text,sizeof(text),"%.1f",cam_preset(batch->material).stepdown);ascii(batch->input[7],text,48);
+            batch->rotate=(int)SendMessageW(controls[ROTATE],BM_GETCHECK,0,0);
+            batch->legacy=(int)SendMessageW(controls[LEGACY],BM_GETCHECK,0,0);
+            int pieces=0;
+            for(int i=0;i<count;i++){
+                if(!fgets(line,sizeof(line),manifest)){error="The cut-list result is incomplete.";break;}
+                long qty=strtol(line,&end,10);
+                char *name=*end=='|'?end+1:end;
+                size_t n=0;
+                for(;name[n];n++){
+                    char c=name[n];
+                    if((c>='0' && c<='9') || (c>='A' && c<='Z') || (c>='a' && c<='z') || c=='-' || c=='_')continue;
+                    break;
+                }
+                if(*end!='|' || !n || n>80 || (name[n]!='\r' && name[n]!='\n')){
+                    error="The cut-list result has an invalid part number.";continue;
+                }
+                name[n]=0;
+                W filename[90],full[380];
+                ascii(filename,name,90);append(filename,U(".dxf"),90);
+                copy(full,folder,380);append(full,U("\\"),380);append(full,filename,380);
+                if(qty<1 || qty>MAX_ITEMS-pieces)error="A cut-list group exceeds the quantity limit.";
+                if(!error){
+                    FILE *dxf=_wfopen(full,U("rb"));
+                    if(!dxf)error="Could not open an imported DXF.";
+                    else{
+                        Part part;
+                        error=load_dxf(dxf,&part);fclose(dxf);
+                        if(!error){
+                            part.qty=(int)qty;pieces+=part.qty;
+                            batch->parts[batch->count]=part;
+                            copy(batch->paths[batch->count++],filename,260);
+                        }
+                    }
+                }
+                _wremove(full);
+            }
+            total_dxfs+=batch->count;total_pieces+=pieces;
         }
-        if(!count)error="Could not read the cut-list import result.";
-        for(int i=0;i<count;i++){
-            if(!fgets(line,sizeof(line),manifest)){error="The cut-list result is incomplete.";break;}
-            long qty=strtol(line,&end,10);
-            char *name=*end=='|'?end+1:end;
-            size_t n=0;
-            for(;name[n];n++){
-                char c=name[n];
-                if((c>='0' && c<='9') || (c>='A' && c<='Z') || (c>='a' && c<='z') || c=='-' || c=='_')continue;
-                break;
-            }
-            if(*end!='|' || !n || n>80 || (name[n]!='\r' && name[n]!='\n')){
-                error="The cut-list result has an invalid part number.";continue;
-            }
+        /* Remaining records can still name temporary copies after a DXF error. */
+        if(error)while(fgets(line,sizeof(line),manifest)){
+            strtol(line,&end,10);
+            if(*end!='|')continue;
+            char *name=end+1;
+            size_t n=strspn(name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+            if(!n || n>80 || (name[n]!='\r' && name[n]!='\n'))continue;
             name[n]=0;
             W filename[90],full[380];
             ascii(filename,name,90);append(filename,U(".dxf"),90);
-            copy(full,folder,380);append(full,U("\\"),380);append(full,filename,380);
-            if(qty<1 || qty>MAX_ITEMS-pieces)error="The cut-list quantity exceeds the job limit.";
-            if(!error){
-                FILE *dxf=_wfopen(full,U("rb"));
-                if(!dxf)error="Could not open an imported DXF.";
-                else{
-                    Part part;
-                    error=load_dxf(dxf,&part);fclose(dxf);
-                    if(!error){
-                        part.qty=(int)qty;pieces+=part.qty;
-                        parts[loaded]=part;copy(paths[loaded],filename,260);loaded++;
-                    }
-                }
-            }
-            _wremove(full);
+            copy(full,folder,380);append(full,U("\\"),380);append(full,filename,380);_wremove(full);
         }
     }
     if(manifest)fclose(manifest);
     _wremove(cutlist_result);RemoveDirectoryW(folder);
     if(error){
-        for(int i=0;i<loaded;i++)free_part(&parts[i]);
-        message(error,1);return;
+        for(int i=0;i<cut_group_count;i++)free_cut_group(cut_groups[i]);
+        cut_group_count=0;message(error,1);return;
     }
-    if(!loaded)return;
-    part_count=loaded;
-    selected_material=material=='P'?CAM_FORM_PLY:CAM_ALUMINIUM;
-    cutlist_unknown_material=material=='X';
-    SendMessageW(controls[CAM_MATERIAL],0x14e,cutlist_unknown_material?(WP)-1:(WP)selected_material,0);
-    char value[32],status_text[180];W wide[32];
-    snprintf(value,sizeof(value),"%.3f",thickness);ascii(wide,value,32);SetWindowTextW(controls[CAM_STOCK],wide);
-    CamPreset preset=cam_preset(selected_material);
-    snprintf(value,sizeof(value),"%.1f",preset.stepdown);ascii(wide,value,32);SetWindowTextW(controls[CAM_STEP],wide);
-    part_list(0);dirty();
-    snprintf(status_text,sizeof(status_text),"Imported %d DXFs and %d pieces at %.3g mm.%s",loaded,pieces,thickness,
-             cutlist_unknown_material?" Choose a supported CAM material before simulation.":"");
+    if(!cut_group_count)return;
+    for(int i=0;i<cut_group_count;i++)SendMessageW(controls[CUTLIST_GROUP],0x143,0,(LP)cut_groups[i]->name);
+    SendMessageW(controls[CUTLIST_GROUP],0x14e,0,0);
+    load_cut_group(0);
+    if(cut_group_count==1){
+        free_cut_group(cut_groups[0]);cut_group_count=0;active_group=-1;
+        SendMessageW(controls[CUTLIST_GROUP],0x14b,0,0);update_preview();
+    }
+    char status_text[128];
+    snprintf(status_text,sizeof(status_text),"Imported %d DXFs and %d pieces across %d material groups.",
+             total_dxfs,total_pieces,cut_group_count?cut_group_count:1);
     message(status_text,0);
 }
 static int apply_qty(void){
@@ -433,7 +524,7 @@ static void start_worker(void){
     if(!SetTimer(mainwin,1,65,NULL)){message("Could not start nesting progress updates.",1);return;}
     worker=CreateThread(NULL,2*1024*1024,calculate,NULL,0,NULL);
     if(!worker){KillTimer(mainwin,1);message("Windows could not start the nesting task.",1);return;}
-    for(int id=ADD;id<=FLOW_NEXT;id++)EnableWindow(controls[id],0);
+    for(int id=ADD;id<=CUTLIST_GROUP;id++)EnableWindow(controls[id],0);
     DragAcceptFiles(mainwin,0);
     SendMessageW(bar,1026,0,0);ShowWindow(bar,5);
     SetWindowTextW(controls[RUN],filling?U("Filling sheet..."):U("Nesting..."));
@@ -482,7 +573,7 @@ static void finish_job(void){
     KillTimer(mainwin,1);CloseHandle(worker);worker=NULL;
     ShowWindow(bar,0);SetWindowTextW(controls[RUN],U("Run Nest"));
     DragAcceptFiles(mainwin,1);
-    for(int id=ADD;id<=FLOW_NEXT;id++)EnableWindow(controls[id],1);
+    for(int id=ADD;id<=CUTLIST_GROUP;id++)EnableWindow(controls[id],1);
     synchronize();
     const char *err=job_error;
     int bad=failed_part;
@@ -546,7 +637,8 @@ static void save_sheet(int cnc){
         if(MessageBoxW(mainwin,review,U("Save CAM preview"),0x134)!=6)return;
     }
     char s[48];
-    snprintf(s,sizeof(s),cnc?"SF%03d.cnc":"Router_Sheet_%03d.dxf",sheet+1);
+    if(active_group>=0)snprintf(s,sizeof(s),cnc?"SF%02d%03d.cnc":"Group_%02d_Sheet_%03d.dxf",active_group+1,sheet+1);
+    else snprintf(s,sizeof(s),cnc?"SF%03d.cnc":"Router_Sheet_%03d.dxf",sheet+1);
     ascii(path,s,PATHSIZE);
     FileDialog d={0};
     d.size=sizeof(d);d.owner=mainwin;d.filter=cnc?U("MultiCam NC file\0*.cnc\0"):U("DXF drawing\0*.dxf\0");
@@ -845,14 +937,16 @@ static void workflow_controls(void){
     if(workflow>=FLOW_SIMULATE && !valid){workflow=FLOW_NEST;workflow_controls();return;}
     for(int id=ADD;id<=REMOVE_PART;id++)ShowWindow(controls[id],parts?5:0);
     ShowWindow(controls[IMPORT_CUTLIST],parts?5:0);
-    EnableWindow(controls[IMPORT_CUTLIST],!part_count && !extras);
+    ShowWindow(controls[CUTLIST_GROUP],cut_group_count>1?5:0);
+    EnableWindow(controls[ADD],!cut_group_count);
+    EnableWindow(controls[IMPORT_CUTLIST],!part_count && !extras && !cut_group_count);
     for(int id=WIDTH;id<RUN;id++)ShowWindow(controls[id],nesting?5:0);
     ShowWindow(controls[RUN],nesting && valid?5:0);
     for(int id=CAM_MATERIAL;id<=CAM_STEP;id++)ShowWindow(controls[id],nesting?5:0);
     for(int i=0;i<2;i++)ShowWindow(parts_labels[i],parts?5:0);
     for(int i=0;i<6;i++)ShowWindow(nest_labels[i],nesting?5:0);
     for(int i=0;i<4;i++)ShowWindow(cam_labels[i],nesting?5:0);
-    ShowWindow(controls[STOCK],nesting?5:0);
+    ShowWindow(controls[STOCK],nesting && !cut_group_count?5:0);
     ShowWindow(controls[PREV],nesting?5:0);
     ShowWindow(controls[NEXT],nesting?5:0);
     ShowWindow(controls[SAVE],nesting?5:0);
@@ -1123,12 +1217,13 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             if(worker){ExitProcess(0);return 0;}
             clear_cam();
             for(int i=0;i<part_count;i++)free_part(&parts[i]);
+            for(int i=0;i<cut_group_count;i++)free_cut_group(cut_groups[i]);
             for(int i=MAX_PARTS-extras;i<MAX_PARTS;i++)free_part(&parts[i]);
             DeleteObject(font);DeleteObject(heading);DeleteObject(brand);
             DeleteObject(paper_brush);DeleteObject(field_brush);DeleteObject(simulation_toolbar_brush);
             PostQuitMessage(0);return 0;
         case WM_DROPFILES:{
-            if(worker){DragFinish((H)w);return 0;}
+            if(worker || cut_group_count){DragFinish((H)w);return 0;}
             H drop=(H)w;UINT count=DragQueryFileW(drop,0xffffffffu,NULL,0);
             for(UINT i=0;i<count;i++)if(DragQueryFileW(drop,i,path,PATHSIZE))add_file(path);
             DragFinish(drop);return 0;
@@ -1140,7 +1235,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             }
             break;
         case WM_COMMAND:{
-            if(worker)return 0;
+            if(worker || restoring_group)return 0;
             int id=(int)(w&65535),notification=(int)((w>>16)&65535);
             if(id==SHEETS && notification==1 && valid){
                 int i=(int)SendMessageW(controls[SHEETS],LB_GETCURSEL,0,0);
@@ -1148,6 +1243,12 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             }
             if(id==PARTS && notification==1){show_sheet=0;SendMessageW(controls[SHEETS],LB_SETCURSEL,(WP)-1,0);synchronize();update_preview();return 0;}
             if(notification==0x300 && id>=WIDTH && id<=GAP && valid){dirty();return 0;}
+            if(id==CUTLIST_GROUP && notification==1){
+                int group=(int)SendMessageW(controls[CUTLIST_GROUP],0x147,0,0);
+                if(apply_qty())load_cut_group(group);
+                else SendMessageW(controls[CUTLIST_GROUP],0x14e,active_group,0);
+                return 0;
+            }
             if(id==CAM_MATERIAL && notification==1){
                 cutlist_unknown_material=0;
                 selected_material=SendMessageW(controls[CAM_MATERIAL],0x147,0,0)==1?CAM_FORM_PLY:CAM_ALUMINIUM;
@@ -1196,6 +1297,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
 static void build_ui(void){
     H name=control(U("STATIC"),U("SheetFit"),0,20,18,322,35,0,0);
     SendMessageW(name,48,(WP)brand,1);
+    control(U("COMBOBOX"),U(""),CUTLIST_GROUP,150,19,192,240,TAB|3|0x00200000u,0);
     parts_labels[0]=label(U("DXF parts"),20,75,170);
     SendMessageW(parts_labels[0],48,(WP)heading,1);
     button(U("Add DXFs..."),ADD,217,69,125);
