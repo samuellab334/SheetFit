@@ -22,20 +22,36 @@ function Get-PdfStreams([byte[]]$Pdf) {
 
 function Get-CutListRows([byte[]]$Pdf) {
     $rows=@{};$expected=$null
+    $fields = @{'Part Number'='part'; 'Raw Material'='thick'; 'Material'='material'; 'Total Qty'='qty'}
+    $columns = @()
     foreach ($content in Get-PdfStreams $Pdf) {
-        $lines = @{}
+        $lines = [ordered]@{}
         foreach ($cell in [regex]::Matches($content,'(?s)1 0 0 1 ([\d.]+) ([\d.]+) Tm(?:(?!\bET\b).)*?\[(.*?)\]\s*TJ')) {
             $x = [double]::Parse($cell.Groups[1].Value,[cultureinfo]::InvariantCulture)
             $y = $cell.Groups[2].Value
-            $value = -join @([regex]::Matches($cell.Groups[3].Value,'\(((?:\\.|[^\\()])*)\)') | ForEach-Object {
+            $value = (-join @([regex]::Matches($cell.Groups[3].Value,'\(((?:\\.|[^\\()])*)\)') | ForEach-Object {
                 $_.Groups[1].Value -replace '\\([()\\])','$1'
-            })
+            })).Trim()
             if ($value -match 'Unique Parts:\s*(\d+)') { $expected = [int]$Matches[1] }
-            if (!$lines.ContainsKey($y)) { $lines[$y] = @{} }
-            $col = if ($x -ge 103 -and $x -lt 120) {'part'} elseif ($x -ge 400 -and $x -lt 421) {'thick'} elseif ($x -ge 475 -and $x -lt 501) {'material'} elseif ($x -ge 580 -and $x -lt 609) {'qty'}
-            if ($col) { $lines[$y][$col] = $value.Trim() }
+            if (!$lines.Contains($y)) { $lines[$y] = [Collections.Generic.List[object]]::new() }
+            $lines[$y].Add([pscustomobject]@{X=$x; Text=$value})
         }
-        foreach ($line in $lines.Values) {
+        foreach ($cells in $lines.Values) {
+            $headings = @($cells | Where-Object {$fields.ContainsKey($_.Text)} | Group-Object Text)
+            if ($headings.Count -eq $fields.Count) {
+                # Keep optional headings as boundaries, and reuse these columns on continuation pages.
+                $columns = @($cells | Sort-Object X -Descending)
+                continue
+            }
+            $line = @{}
+            foreach ($cell in $cells) {
+                foreach ($column in $columns) {
+                    if ($cell.X -lt $column.X) { continue }
+                    $field = $fields[$column.Text]
+                    if ($field) { $line[$field] = $cell.Text }
+                    break
+                }
+            }
             if ($line.part -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$' -or
                 $line.thick -notmatch '^(\d+(?:\.\d+)?)\s*mm$' -or
                 $line.qty -notmatch '^\d{1,4}$' -or !$line.material) { continue }
