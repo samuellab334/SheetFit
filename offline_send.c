@@ -139,30 +139,33 @@ static int amc_point(const CamMove *m,int32_t point[3]){
     }
     return point[0]>=0 && point[1]>=0;
 }
-/* Only the two-section profile observed in both TEST5 and the ToolPath
-   conversion of the SheetFit sample is enabled for this offline experiment. */
-static const char *encode_amc(uint8_t *job,const CamSim *sim){
-    int start[2]={0,0},sections=1;
-    int32_t bounds[2]={0,0};
+static int amc_section_start(const CamMove *move,const CamMove *previous){
+    return move->rapid && (move->x!=previous->x || move->y!=previous->y);
+}
+static const char *amc_layout(const CamSim *sim,int *sections,int32_t bounds[2]){
+    *sections=1;
+    if(!sim->moves || sim->count<2)return "The job needs a start and at least one move.";
+    if(sim->count>(MAX_JOB_SIZE-AMC_HEADER)/AMC_MOVE)return "The MultiCam job exceeds the upload size limit.";
     for(int i=0;i<sim->count;i++){
         const CamMove *m=&sim->moves[i];
         int32_t point[3];
-        if(!amc_point(m,point))return "The offline MultiCam profile needs finite coordinates and nonnegative XY.";
+        if(!amc_point(m,point))return "The MultiCam job needs finite coordinates and nonnegative XY.";
         for(int axis=0;axis<2;axis++)if(point[axis]>bounds[axis])bounds[axis]=point[axis];
         if(!i || !m->rapid)continue;
-        const CamMove *before=m-1;
-        if(m->z!=before->z)return "The offline MultiCam profile does not support an explicit rapid Z move.";
-        if(m->x!=before->x || m->y!=before->y){
-            if(sections==2)return "The offline MultiCam profile supports two distinct section starts.";
-            start[sections++]=i;
-        }
+        const CamMove *previous=m-1;
+        if(m->z!=previous->z)return "This MultiCam transfer format cannot encode an explicit rapid Z move.";
+        if(amc_section_start(m,previous))(*sections)++;
     }
-    if(sections!=2)return "The offline MultiCam profile requires two distinct section starts.";
+    if(*sections>UINT16_MAX)return "The job exceeds the MultiCam section-count limit.";
+    return NULL;
+}
+static const char *encode_amc(uint8_t *job,const CamSim *sim,int sections,const int32_t bounds[2]){
     put_be32(job+8,(uint32_t)bounds[0]);put_be32(job+12,(uint32_t)bounds[1]);
-    put_be16(job+16,1);put_be16(job+18,1);put_be16(job+22,2);put_be16(job+24,3);
+    put_be16(job+16,1);put_be16(job+18,1);put_be16(job+22,sections);put_be16(job+24,3);
     uint8_t *section=job+AMC_HEADER;
-    for(int group=0;group<2;group++){
-        int end=group==0?start[1]:sim->count,first=start[group];
+    for(int first=0;first<sim->count;){
+        int end=first+1;
+        while(end<sim->count && !amc_section_start(&sim->moves[end],&sim->moves[end-1]))end++;
         int count=end-first-1;
         int32_t previous[3];
         if(count<1 || !sim->moves[first].rapid || !amc_point(&sim->moves[first],previous) ||
@@ -186,18 +189,20 @@ static const char *encode_amc(uint8_t *job,const CamSim *sim){
                 put_be16(row+2*axis,(int32_t)delta);previous[axis]=point[axis];
             }
         }
-        section=row;
+        section=row;first=end;
     }
     return NULL;
 }
 static const char *send_multicam(const CamSim *sim,int live,char name[9]){
-    const int headers=AMC_HEADER+2*AMC_SECTION;
-    if(sim->count<4 || sim->count>(MAX_JOB_SIZE-headers)/AMC_MOVE)
-        return "Simulation trace is empty or too large for the offline MultiCam profile.";
-    unsigned length=(unsigned)(headers+(sim->count-2)*AMC_MOVE);
+    int sections;
+    int32_t bounds[2]={0};
+    const char *error=amc_layout(sim,&sections,bounds);
+    if(error)return error;
+    unsigned length=AMC_HEADER+(unsigned)sections*AMC_SECTION+(unsigned)(sim->count-sections)*AMC_MOVE;
+    if(length>MAX_JOB_SIZE)return "The MultiCam job exceeds the upload size limit.";
     uint8_t *job=calloc(length,1);
     if(!job)return "Could not allocate the offline MultiCam job.";
-    const char *error=encode_amc(job,sim);
+    error=encode_amc(job,sim,sections,bounds);
     if(!error && live){
         RouterUsb router={0};
         if(!router_usb_open(&router)){
