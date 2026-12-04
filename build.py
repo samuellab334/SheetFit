@@ -21,7 +21,8 @@ LIBRARIES = {
     "CFGMGR32.dll": "CM_Get_Device_Interface_List_SizeW CM_Get_Device_Interface_ListW",
     "WINUSB.dll": "WinUsb_Initialize WinUsb_QueryInterfaceSettings WinUsb_QueryPipe WinUsb_Free WinUsb_ControlTransfer WinUsb_SetPipePolicy WinUsb_WritePipe WinUsb_ReadPipe",
     "COMCTL32.dll": "InitCommonControlsEx",
-    "KERNEL32.dll": "GetLastError GetTempPathW GetTempFileNameW RemoveDirectoryW CreateThread WaitForSingleObject QueryPerformanceCounter QueryPerformanceFrequency GetModuleHandleW ExitProcess CreateFileW CloseHandle MoveFileExW WriteFile ReadFile PeekNamedPipe Sleep GetModuleFileNameW GetSystemDirectoryW GetCurrentProcessId CreateProcessW",
+    "KERNEL32.dll": "GetLastError GetTempPathW GetTempFileNameW RemoveDirectoryW CreateThread WaitForSingleObject QueryPerformanceCounter QueryPerformanceFrequency GetModuleHandleW ExitProcess CreateFileW CloseHandle MoveFileExW ReplaceFileW DeleteFileW GetFileAttributesW WriteFile ReadFile PeekNamedPipe Sleep GetModuleFileNameW GetSystemDirectoryW GetCurrentProcessId CreateProcessW",
+    "BCRYPT.dll": "BCryptOpenAlgorithmProvider BCryptHash BCryptCloseAlgorithmProvider",
     "USER32.dll": """CreatePopupMenu AppendMenuW DestroyMenu TrackPopupMenu GetWindowRect DrawFocusRect DrawTextW GetFocus ScreenToClient SetCapture SetFocus ReleaseCapture SetTimer KillTimer RegisterClassExW CreateWindowExW DefWindowProcW ShowWindow
         UpdateWindow GetMessageW TranslateMessage DispatchMessageW PostQuitMessage
         LoadCursorW LoadIconW SendMessageW SetWindowTextW GetWindowTextW EnableWindow MoveWindow
@@ -33,20 +34,16 @@ LIBRARIES = {
     "WINHTTP.dll": "WinHttpOpen WinHttpConnect WinHttpOpenRequest WinHttpSetTimeouts WinHttpSendRequest WinHttpReceiveResponse WinHttpReadData WinHttpQueryHeaders WinHttpCloseHandle",
     "msvcrt.dll": """_wfopen _wremove _snprintf malloc pow floor ceil memset abs sqrt atan2 calloc cos fabs fclose ferror fgets
         fmod fprintf fputs free fputc ftell fseek memcpy memmove qsort realloc sin strcmp strcpy strlen strcspn strspn strstr
-        strtod strtol""",
+        strtod strtol strncmp memcmp""",
 }
 
 def run(*args):
     return subprocess.check_output(args, cwd=WORK, text=True)
 
+lines = (ROOT / "cutlist.ps1").read_text().splitlines()
+lines = [line.strip() + "\n" for line in lines if line.strip() and not line.lstrip().startswith("#")]
+(WORK / "cutlist_script.inc").write_text("\n".join("u" + json.dumps(line) for line in lines) + "\n")
 objects = []
-for script in ("update", "cutlist"):
-    lines = (ROOT / (script + ".ps1")).read_text().splitlines(keepends=True)
-    if script == "cutlist":
-        lines = [line.strip() + "\n" for line in lines if line.strip() and not line.lstrip().startswith("#")]
-    (WORK / (script + "_script.inc")).write_text("\n".join(
-        "u" + json.dumps(line) for line in lines
-    ) + "\n")
 for source in ["nest", "nc_check", "cam", "sim", "sim_render", "offline_send", "router_usb", "stock_pdf", "update", "win"]:
     obj = source + ".o"
     run("gcc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-mabi=ms",

@@ -2,7 +2,7 @@
 
 SheetFit is a Windows x64 desktop application for DXF nesting, NC generation, and toolpath simulation.
 
-Download `SheetFit.exe` from GitHub Releases and keep it in a folder you can write to. At startup SheetFit checks the latest stable GitHub release. If you accept the prompt, it opens the release page in your browser.
+Download `SheetFit.exe` from GitHub Releases and keep it in a folder you can write to. At startup SheetFit checks the latest stable GitHub release. Choose Yes to download and verify the update, replace the executable, and reopen SheetFit. The last executable is kept beside the updated app with a `.sheetfit-previous` suffix.
 
 ## Import a cut list
 

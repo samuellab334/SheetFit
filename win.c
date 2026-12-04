@@ -1341,6 +1341,16 @@ static void position(int width,int height){
 }
 static LP main_proc(H hwnd,UINT msg,WP w,LP l){
     switch(msg){
+        case SHEETFIT_UPDATE_PROMPT:
+        case SHEETFIT_UPDATE_INSTALL:
+            if(part_count || extras || cut_group_count || worker || cutlist_process || order_worker)
+                return msg==SHEETFIT_UPDATE_INSTALL?-1:0;
+            if(msg==SHEETFIT_UPDATE_PROMPT)
+                return MessageBoxW(hwnd,U("A SheetFit update is available. Download it, install it, and reopen SheetFit now?"),
+                                   U("SheetFit Update"),0x10124)==6;
+            if(!install_sheetfit_update())return 0;
+            PostQuitMessage(0);
+            return 1;
         case 0x20a:if(wheel(w,l))return 0;break;
         case WM_PAINT:{
             Paint paint;Box r;
@@ -1563,7 +1573,6 @@ static void build_ui(void){
     Box r;GetClientRect(mainwin,&r);position(r.r,r.b);
 }
 void entry(void){
-    check_for_update();
     // Fixed geometry uses system scaling on high-DPI displays.
     const DWORD common[]={8,32|4};InitCommonControlsEx(common);
     instance=GetModuleHandleW(NULL);
@@ -1585,6 +1594,7 @@ void entry(void){
     simulation_toolbar_brush=CreateSolidBrush(simulation_toolbar);
     build_ui();DragAcceptFiles(mainwin,1);
     ShowWindow(mainwin,5);UpdateWindow(mainwin);
+    check_for_update(mainwin);
     Msg msg;int next;
     while((next=GetMessageW(&msg,NULL,0,0))>0){
         TranslateMessage(&msg);DispatchMessageW(&msg);
