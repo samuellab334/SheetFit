@@ -27,7 +27,7 @@ jobs:
           /tmp/check-encoder
       - name: Build Windows executable
         run: |
-          docker run --rm -v "$PWD:/src" -w /src debian:trixie-slim sh -ec 'apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc libc6-dev binutils python3 && python3 build.py'
+          docker run --rm -v "$PWD:/work" -w /work debian:trixie-slim sh -ec 'apt-get update -qq && apt-get install -y -qq --no-install-recommends gcc libc6-dev binutils python3 && python3 build.py'
           file SheetFit.exe
           sha256sum SheetFit.exe
       - uses: actions/upload-artifact@v4
@@ -77,3 +77,55 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create v1.58 SheetFit.exe --target "$RELEASE_COMMIT" --title "SheetFit v1.58" --latest --notes "Fix MultiCam uploads that failed on long straight moves. The encoder splits oversized moves and preserves each programmed endpoint. Verified offline against a full job. Physical router transfer remains unverified."
+  verify-update:
+    needs: publish
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - name: Upgrade the released v1.57 app and confirm v1.58 reopens
+        shell: pwsh
+        run: |
+          $base = 'https://github.com/samuellab334/SheetFit/releases/download'
+          $appPath = Join-Path $pwd 'SheetFit.exe'
+          Invoke-WebRequest "$base/v1.57/SheetFit.exe" -OutFile $appPath
+          Invoke-WebRequest "$base/v1.58/SheetFit.exe" -OutFile expected.exe
+          $expected = (Get-FileHash expected.exe).Hash
+          $old = (Get-FileHash $appPath).Hash
+          if ($old -eq $expected) { throw 'Expected two different versions' }
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public class UpdateDialog {
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+              public static extern IntPtr FindWindow(string cls, string title);
+              [DllImport("user32.dll")]
+              public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+              [DllImport("user32.dll")]
+              public static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+              [DllImport("user32.dll")]
+              public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+          }
+          '@
+          $app = Start-Process $appPath -PassThru
+          $clicked = $false
+          for ($i=0; $i -lt 60; $i++) {
+            Start-Sleep -Seconds 1
+            $dialog = [UpdateDialog]::FindWindow('#32770','SheetFit Update')
+            [uint32]$ownerPid = 0
+            if ($dialog -ne [IntPtr]::Zero) {
+              [void][UpdateDialog]::GetWindowThreadProcessId($dialog,[ref]$ownerPid)
+              if ($ownerPid -eq $app.Id) {
+                $yes = [UpdateDialog]::GetDlgItem($dialog,6)
+                if (!$clicked -and $yes -ne [IntPtr]::Zero) {
+                  $clicked = [UpdateDialog]::PostMessage($yes,245,[IntPtr]::Zero,[IntPtr]::Zero)
+                }
+              }
+            }
+            $new = Get-Process SheetFit -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $app.Id -and $_.MainWindowTitle -like '*SheetFit*' }
+            if ($clicked -and $app.HasExited -and $new -and ((Get-FileHash $appPath).Hash -eq $expected)) {
+              if ((Get-FileHash "$appPath.sheetfit-previous").Hash -ne $old) { throw 'Unexpected backup' }
+              Write-Output 'v1.57 prompted, installed v1.58, retained the previous copy and reopened.'
+              return
+            }
+          }
+          throw "Upgrade did not complete. Prompt accepted: $clicked"
