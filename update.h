@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define SHEETFIT_MAJOR 1
-#define SHEETFIT_MINOR 57
+#define SHEETFIT_MINOR 58
 
 enum { SHEETFIT_UPDATE_PROMPT=0x8030, SHEETFIT_UPDATE_INSTALL=0x8031 };
 void check_for_update(void *window);
