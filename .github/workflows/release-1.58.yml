@@ -1,0 +1,37 @@
+name: Publish SheetFit v1.58
+on:
+  push:
+    branches: [release/v1.58]
+    paths: [.github/workflows/release-1.58.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      RELEASE_COMMIT: 8fd1043447c53d0c18bc24691132d5d0ef046f5f
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 8fd1043447c53d0c18bc24691132d5d0ef046f5f
+          persist-credentials: false
+      - name: Test CAM, simulator and MultiCam encoder
+        run: |
+          gcc -O2 cam_regression.c cam.c nest.c nc_check.c -lm -o /tmp/check-cam
+          /tmp/check-cam
+          gcc -O2 sim_regression.c sim.c sim_render.c cam.c nest.c nc_check.c -lm -o /tmp/check-sim
+          /tmp/check-sim
+          gcc -std=c11 -O2 -Wall -Wextra -Werror -ffunction-sections -Wl,--gc-sections offline_send_regression.c -o /tmp/check-encoder
+          /tmp/check-encoder
+      - name: Build Windows executable
+        run: |
+          python3 build.py
+          file SheetFit.exe
+          sha256sum SheetFit.exe
+      - name: Publish stable release with the updater asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.58 SheetFit.exe --target "$RELEASE_COMMIT" --title "SheetFit v1.58" --latest --notes "Fix MultiCam uploads that failed on long straight moves. The encoder splits oversized moves and preserves each programmed endpoint. Verified offline against a full job. Physical router transfer remains unverified."
