@@ -142,8 +142,21 @@ static int amc_point(const CamMove *m,int32_t point[3]){
 static int amc_section_start(const CamMove *move,const CamMove *previous){
     return move->rapid && (move->x!=previous->x || move->y!=previous->y);
 }
-static const char *amc_layout(const CamSim *sim,int *sections,int32_t bounds[2]){
+static int amc_move_parts(const int32_t from[3],const int32_t to[3]){
+    int parts=1;
+    for(int axis=0;axis<3;axis++){
+        int64_t delta=(int64_t)to[axis]-from[axis];
+        int limit=delta<0?-(int)INT16_MIN:INT16_MAX;
+        int64_t distance=delta<0?-delta:delta;
+        int needed=(int)((distance+limit-1)/limit);
+        if(needed>parts)parts=needed;
+    }
+    return parts;
+}
+static const char *amc_layout(const CamSim *sim,int *sections,int32_t bounds[2],unsigned *length){
     *sections=1;
+    *length=AMC_HEADER+AMC_SECTION;
+    int32_t previous_point[3]={0};
     if(!sim->moves || sim->count<2)return "The job needs a start and at least one move.";
     if(sim->count>(MAX_JOB_SIZE-AMC_HEADER)/AMC_MOVE)return "The MultiCam job exceeds the upload size limit.";
     for(int i=0;i<sim->count;i++){
@@ -151,10 +164,18 @@ static const char *amc_layout(const CamSim *sim,int *sections,int32_t bounds[2])
         int32_t point[3];
         if(!amc_point(m,point))return "The MultiCam job needs finite coordinates and nonnegative XY.";
         for(int axis=0;axis<2;axis++)if(point[axis]>bounds[axis])bounds[axis]=point[axis];
-        if(!i || !m->rapid)continue;
-        const CamMove *previous=m-1;
-        if(m->z!=previous->z)return "This MultiCam transfer format cannot encode an explicit rapid Z move.";
-        if(amc_section_start(m,previous))(*sections)++;
+        if(i){
+            const CamMove *previous=&sim->moves[i-1];
+            if(m->rapid && m->z!=previous->z)return "This MultiCam transfer format cannot encode an explicit rapid Z move.";
+            if(amc_section_start(m,previous)){
+                (*sections)++;
+                *length+=AMC_SECTION;
+            }else{
+                *length+=(unsigned)amc_move_parts(previous_point,point)*AMC_MOVE;
+            }
+            if(*length>MAX_JOB_SIZE)return "The MultiCam job exceeds the upload size limit.";
+        }
+        memcpy(previous_point,point,sizeof(point));
     }
     if(*sections>UINT16_MAX)return "The job exceeds the MultiCam section-count limit.";
     return NULL;
@@ -172,23 +193,33 @@ static const char *encode_amc(uint8_t *job,const CamSim *sim,int sections,const 
            previous[2]<0 || previous[2]>INT16_MAX)
             return "The offline MultiCam section needs a valid start at clearance.";
         put_be32(section,(uint32_t)previous[0]);put_be32(section+4,(uint32_t)previous[1]);
-        put_be32(section+8,(uint32_t)count);
         /* Mode words from ToolPath's conversion of the SheetFit sample.
            Feed/plunge words from the controlled 800/150 TEST5 upload. */
         put_be16(section+12,1);put_be16(section+14,1);put_be16(section+16,50);
         put_be16(section+20,previous[2]);put_be16(section+26,48);put_be16(section+28,-1);
         uint8_t *row=section+AMC_SECTION;
-        for(int i=first+1;i<end;i++,row+=AMC_MOVE){
+        uint32_t rows=0;
+        for(int i=first+1;i<end;i++){
             int32_t point[3];
             if(!amc_point(&sim->moves[i],point))return "Invalid offline MultiCam coordinate.";
             if(!sim->moves[i].rapid && sim->moves[i].feed!=150 && sim->moves[i].feed!=350 && sim->moves[i].feed!=800)
                 return "The offline MultiCam profile supports the standard SheetFit feeds.";
-            for(int axis=0;axis<3;axis++){
-                int64_t delta=(int64_t)point[axis]-previous[axis];
-                if(delta<INT16_MIN || delta>INT16_MAX)return "A move exceeds the offline MultiCam delta range.";
-                put_be16(row+2*axis,(int32_t)delta);previous[axis]=point[axis];
+            int parts=amc_move_parts(previous,point);
+            int64_t emitted[3]={0};
+            for(int part=1;part<=parts;part++,row+=AMC_MOVE){
+                for(int axis=0;axis<3;axis++){
+                    /* Round cumulative travel in controller ticks so all axes
+                       follow the same line and land on the original endpoint. */
+                    int64_t delta=(int64_t)point[axis]-previous[axis];
+                    int64_t travel=(delta*part+(delta<0?-(parts/2):parts/2))/parts;
+                    put_be16(row+2*axis,(int32_t)(travel-emitted[axis]));
+                    emitted[axis]=travel;
+                }
             }
+            rows+=(uint32_t)parts;
+            memcpy(previous,point,sizeof(point));
         }
+        put_be32(section+8,rows);
         section=row;first=end;
     }
     return NULL;
@@ -196,10 +227,9 @@ static const char *encode_amc(uint8_t *job,const CamSim *sim,int sections,const 
 static const char *send_multicam(const CamSim *sim,int live,char name[9]){
     int sections;
     int32_t bounds[2]={0};
-    const char *error=amc_layout(sim,&sections,bounds);
+    unsigned length;
+    const char *error=amc_layout(sim,&sections,bounds,&length);
     if(error)return error;
-    unsigned length=AMC_HEADER+(unsigned)sections*AMC_SECTION+(unsigned)(sim->count-sections)*AMC_MOVE;
-    if(length>MAX_JOB_SIZE)return "The MultiCam job exceeds the upload size limit.";
     uint8_t *job=calloc(length,1);
     if(!job)return "Could not allocate the offline MultiCam job.";
     error=encode_amc(job,sim,sections,bounds);
