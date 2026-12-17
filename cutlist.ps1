@@ -174,15 +174,15 @@ function Import-CutList($Output,[int]$Capacity,[int]$Pieces) {
     $package=$null
     $folder=$null
     try {
-        $choice=[Windows.Forms.MessageBox]::Show("Yes for ZIP, No for folder.",'Import Cut List','YesNoCancel')
-        if ($choice -eq 'Cancel') { return }
-        $zip=$choice -eq 'Yes'
-        if ($zip) {
-            $dialog=[Windows.Forms.OpenFileDialog]::new();$dialog.Filter='Project ZIP (*.zip)|*.zip'
-            try { if ($dialog.ShowDialog() -ne 'OK') {return};$source=$dialog.FileName } finally {$dialog.Dispose()}
-        } else {
-            $dialog=[Windows.Forms.FolderBrowserDialog]::new()
-            try { if ($dialog.ShowDialog() -ne 'OK') {return};$source=$dialog.SelectedPath } finally {$dialog.Dispose()}
+        $source=[IO.File]::ReadAllText($Output,[Text.Encoding]::Unicode)
+        [IO.File]::WriteAllText($Output,'')
+        $zip=![IO.Directory]::Exists($source) -and $source -like '*.zip'
+        if(!$zip -and ![IO.Directory]::Exists($source)){
+            $list=Get-Item -LiteralPath $source
+            if($list.Name -notlike '*Sheet Metal*Order List.pdf'){throw 'Select the Sheet Metal Order List PDF.'}
+            $dir=$list.Directory
+            if($dir.Name -eq 'Order Lists'){$dir=$dir.Parent}
+            $source=$dir.FullName
         }
         $package=Read-CutPackage $source $zip
         $groups=@(Select-CutGroup $package.Rows)

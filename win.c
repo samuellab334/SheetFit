@@ -82,7 +82,7 @@ enum { ADD=100, PARTS, QTY, APPLY, REMOVE_PART, WIDTH, HEIGHT, MARGIN, GAP,
        RUN, PREV, NEXT, STOCK, SAVE, CAM_MATERIAL, CAM_STOCK, CAM_THROUGH, CAM_TOOL,
        CAM_STEP, CAM_SAVE, SIM_PLAY, SIM_RESTART, SIM_SPEED,
        SIM_VIEW, SIM_CLAMP, SIM_HEIGHT, SIM_CLEAR, SIM_SEND_OFFLINE, SIM_AMC_TEST, SIM_ROUTER,
-       FLOW_PARTS, FLOW_NEST, FLOW_SIMULATE, FLOW_SEND, FLOW_NEXT, IMPORT_CUTLIST, CUTLIST_GROUP, FLOW_ORDER, ORDER_RUN, ORDER_EXPORT, PRESS_BRAKE, ORDER_RESULTS };
+       FLOW_PARTS, FLOW_NEST, FLOW_SIMULATE, FLOW_SEND, FLOW_NEXT, PRESS_BRAKE, CUTLIST_GROUP, FLOW_ORDER, ORDER_RUN, ORDER_EXPORT, ORDER_RESULTS };
 enum { WM_DESTROY=2, WM_SIZE=5, WM_PAINT=15, WM_GETMINMAXINFO=36,
        WM_COMMAND=273, WM_DROPFILES=563, LB_ADDSTRING=384, LB_SETCURSEL=390,
        LB_GETCURSEL=392, LB_RESETCONTENT=388, EM_SETLIMITTEXT=197,
@@ -237,7 +237,6 @@ static void synchronize(void){
     else w[0]=0;
     SetWindowTextW(controls[QTY],w);
     EnableWindow(controls[QTY],i>=0);
-    EnableWindow(controls[PRESS_BRAKE],i>=0);
     EnableWindow(controls[APPLY],i>=0);
     EnableWindow(controls[REMOVE_PART],i>=0);
 }
@@ -273,7 +272,7 @@ static void update_preview(void){
         int part=selected();
         if(part>=0 && part<part_count)
             snprintf(s,sizeof(s),"Part preview   |   %.2f x %.2f mm",parts[part].box.w,parts[part].box.h);
-        else strcpy(s,"Drop DXFs here to preview parts");
+        else strcpy(s,"Use Add Parts to get started");
     }
     ascii(w,s,120);SetWindowTextW(page_label,w);
     if(sim_visible && (!valid || !show_sheet || cam_sheet!=sheet))close_simulation();
@@ -313,34 +312,25 @@ static void add_file(const W *filename){
     dirty();
     message("DXF added. Set its quantity or run the nest.",0);
 }
-static void open_file(void){
-    path[0]=path[1]=0;
-    FileDialog d={0};
-    d.size=sizeof(d);d.owner=mainwin;d.filter=U("DXF drawing\0*.dxf\0All files\0*.*\0");
-    d.file=path;d.fileMax=PATHSIZE;d.flags=0x00081808 | 0x200;
-    if(GetOpenFileNameW(&d)){
-        size_t dirlen=length(path);
-        if(d.offset<=dirlen){add_file(path);return;}
-        static W full[PATHSIZE];
-        for(const W *name=path+dirlen+1;*name;name+=length(name)+1){
-            if(dirlen+length(name)+2>PATHSIZE){part_error(name,"Path too long.");continue;}
-            copy(full,path,PATHSIZE);append(full,U("\\"),PATHSIZE);
-            append(full,name,PATHSIZE);add_file(full);
-        }
-    }
-    else if(CommDlgExtendedError())message("Windows could not open the file picker.",1);
-}
+#include "parts_picker.inc"
 extern DWORD GetTempPathW(DWORD,W *);
 extern UINT GetTempFileNameW(const W *,const W *,UINT,W *);
 extern BOOL RemoveDirectoryW(const W *);
 
-static void start_cutlist(void){
+static void start_cutlist(const W *source){
     if(part_count || extras || cut_group_count){message("Start with an empty Parts list before importing a cut-list group.",1);return;}
     W temp[260];
     DWORD size=GetTempPathW(260,temp);
     if(!size || size>=240 || !GetTempFileNameW(temp,U("SFC"),0,cutlist_result)){
         message("Could not reserve a temporary cut-list file.",1);return;
     }
+    /* Use the temporary manifest for the UTF-16 path too. It never becomes
+       executable script text or increases the command line length. */
+    FILE *request=_wfopen(cutlist_result,U("wb"));
+    size_t n=length(source);
+    int written=request && fwrite(source,sizeof(W),n,request)==n;
+    if(request && fclose(request))written=0;
+    if(!written){_wremove(cutlist_result);message("Could not pass the project path to the importer.",1);return;}
     if(!SetTimer(mainwin,3,100,NULL)){
         _wremove(cutlist_result);message("Could not start cut-list import.",1);return;
     }
@@ -384,7 +374,7 @@ static void load_cut_group(int index){
     SendMessageW(controls[ROTATE],BM_SETCHECK,group->rotate,0);
     SendMessageW(controls[LEGACY],BM_SETCHECK,group->legacy,0);
     restoring_group=0;
-    if(workflow>=FLOW_SIMULATE)workflow=FLOW_NEST;
+    if(workflow==FLOW_SIMULATE || workflow==FLOW_SEND)workflow=FLOW_NEST;
     show_sheet=valid && workflow==FLOW_NEST;
     SendMessageW(controls[SHEETS],LB_RESETCONTENT,0,0);
     if(valid){
@@ -911,6 +901,8 @@ static void simulation_controls(void){
         snprintf(text,sizeof(text),"%d RPM  |  Cut %d  |  Plunge %d  |  Ramp %d mm/min",
                  preset.rpm,preset.cut,preset.plunge,preset.ramp);
         ascii(details,text,140);SetWindowTextW(camera_label,details);
+    }else if(workflow==PRESS_BRAKE){
+        SetWindowTextW(camera_label,U("Double-click a part to open its bend simulation"));
     }else SetWindowTextW(camera_label,!sim_visible?U("Scroll to zoom / Middle drag to pan"):
         U("Scroll to zoom / Middle to pan / Shift + middle to orbit"));
     SetWindowTextW(controls[SIM_PLAY],sim_playing?U("Pause"):U("Play"));
@@ -969,11 +961,12 @@ static int has_current_simulation(void){
 static void workflow_controls(void){
     if(!controls[FLOW_NEXT])return;
     int parts=workflow==FLOW_PARTS,nesting=workflow==FLOW_NEST,sending=workflow==FLOW_SEND;
-    int ordering=workflow==FLOW_ORDER;
+    int ordering=workflow==FLOW_ORDER,brake=workflow==PRESS_BRAKE;
     if(workflow>=FLOW_SIMULATE && workflow<=FLOW_SEND && !valid){workflow=FLOW_NEST;workflow_controls();return;}
-    for(int id=ADD;id<=REMOVE_PART;id++)ShowWindow(controls[id],parts?5:0);
-    ShowWindow(controls[PRESS_BRAKE],parts?5:0);
-    ShowWindow(controls[IMPORT_CUTLIST],parts?5:0);
+    for(int id=QTY;id<=REMOVE_PART;id++)ShowWindow(controls[id],parts?5:0);
+    ShowWindow(controls[ADD],parts || brake?5:0);
+    ShowWindow(controls[PARTS],parts || brake?5:0);
+    EnableWindow(controls[PRESS_BRAKE],!worker && !order_worker);
     ShowWindow(controls[CUTLIST_GROUP],cut_group_count>1 && !ordering?5:0);
     ShowWindow(controls[ORDER_RUN],ordering?5:0);
     ShowWindow(controls[ORDER_EXPORT],ordering?5:0);
@@ -984,11 +977,11 @@ static void workflow_controls(void){
     ShowWindow(view,ordering?0:5);ShowWindow(page_label,ordering?0:5);
     ShowWindow(camera_label,ordering?0:5);ShowWindow(stage_heading,ordering?0:5);
     EnableWindow(controls[ADD],!cut_group_count);
-    EnableWindow(controls[IMPORT_CUTLIST],!part_count && !extras && !cut_group_count);
     for(int id=WIDTH;id<RUN;id++)ShowWindow(controls[id],nesting?5:0);
     ShowWindow(controls[RUN],nesting && valid?5:0);
     for(int id=CAM_MATERIAL;id<=CAM_STEP;id++)ShowWindow(controls[id],nesting?5:0);
-    for(int i=0;i<2;i++)ShowWindow(parts_labels[i],parts?5:0);
+    ShowWindow(parts_labels[0],parts || brake?5:0);
+    ShowWindow(parts_labels[1],parts?5:0);
     for(int i=0;i<6;i++)ShowWindow(nest_labels[i],nesting?5:0);
     for(int i=0;i<4;i++)ShowWindow(cam_labels[i],nesting?5:0);
     ShowWindow(controls[STOCK],nesting && !cut_group_count?5:0);
@@ -998,16 +991,18 @@ static void workflow_controls(void){
     ShowWindow(controls[CAM_SAVE],sending?5:0);
     ShowWindow(controls[SIM_ROUTER],sending?5:0);
     ShowWindow(send_info,sending?5:0);
-    SetWindowTextW(stage_heading,parts?U("Part preview"):nesting?U("Sheet preview"):
+    SetWindowTextW(stage_heading,brake?U("Press brake preview"):parts?U("Part preview"):nesting?U("Sheet preview"):
                        sending?U("Review this sheet"):U("Cut simulation"));
-    SetWindowTextW(controls[FLOW_NEXT],parts?U("Continue to Nest"):nesting?
+    SetWindowTextW(controls[FLOW_NEXT],brake?U("Open Bend Simulation"):parts?U("Continue to Nest"):nesting?
         (valid?U("Continue to Simulate"):U("Run Nest")):U("Continue to Send"));
     ShowWindow(controls[FLOW_NEXT],sending || ordering?0:5);
-    EnableWindow(controls[FLOW_NEXT],parts?part_count>0:nesting?part_count>0:sim_visible);
+    EnableWindow(controls[FLOW_NEXT],brake?selected()>=0:parts?part_count>0:nesting?part_count>0:sim_visible);
     EnableWindow(controls[FLOW_NEST],part_count>0);
     EnableWindow(controls[FLOW_SIMULATE],valid);
     EnableWindow(controls[FLOW_SEND],has_current_simulation());
     for(int id=FLOW_PARTS;id<=FLOW_SEND;id++)InvalidateRect(controls[id],NULL,0);
+    InvalidateRect(controls[PRESS_BRAKE],NULL,0);
+    InvalidateRect(controls[FLOW_ORDER],NULL,0);
     simulation_controls();
     if(view){
         Box bounds;GetClientRect(mainwin,&bounds);position(bounds.r,bounds.b);
@@ -1016,16 +1011,25 @@ static void workflow_controls(void){
 static void set_workflow(int next){
     if(next==workflow)return;
     if(workflow==FLOW_ORDER)workflow=order_return;
-    if(next==workflow){workflow_controls();return;}
-    if(next==FLOW_PARTS && !apply_qty())return;
-    if(next==FLOW_NEST && workflow==FLOW_PARTS && !apply_qty())return;
+    if(next==workflow){
+        workflow_controls();
+        if(next==PRESS_BRAKE)message("Select a part and click Open Bend Simulation, or double-click a part.",0);
+        return;
+    }
+    if(workflow==FLOW_PARTS && !apply_qty())return;
     if(next==FLOW_NEST && !part_count)return;
-    if(next>=FLOW_SIMULATE && !valid)return;
+    if((next==FLOW_SIMULATE || next==FLOW_SEND) && !valid)return;
     if(next==FLOW_SEND && !has_current_simulation())return;
-    if(next<FLOW_SIMULATE)close_simulation();
+    if(next<FLOW_SIMULATE || next==PRESS_BRAKE)close_simulation();
     int previous=workflow;
     workflow=next;
-    if(next==FLOW_PARTS)show_sheet=0;
+    if(next==FLOW_PARTS || next==PRESS_BRAKE){
+        show_sheet=0;
+        if(part_count && selected()<0){
+            SendMessageW(controls[PARTS],LB_SETCURSEL,0,0);
+            synchronize();
+        }
+    }
     else if(valid){
         show_sheet=1;
         SendMessageW(controls[SHEETS],LB_SETCURSEL,sheet,0);
@@ -1044,9 +1048,12 @@ static void set_workflow(int next){
         "Save NC for ToolPath. Direct upload does not yet support Form Ply feeds.":
         "Review this sheet, then send to the controller or save the NC file.",0);
     else if(workflow==FLOW_SIMULATE)simulation_status();
+    else if(workflow==PRESS_BRAKE)message("Select a part and click Open Bend Simulation, or double-click a part.",0);
+    else if(workflow==FLOW_PARTS)message("Add DXFs, a project ZIP, an order list or a folder.",0);
 }
 static void advance_workflow(void){
-    if(workflow==FLOW_NEST && !valid)run();
+    if(workflow==PRESS_BRAKE)open_brake_view();
+    else if(workflow==FLOW_NEST && !valid)run();
     else if(workflow<FLOW_SEND)set_workflow(workflow+1);
 }
 
@@ -1338,6 +1345,11 @@ static void position(int width,int height){
     MoveWindow(controls[NEXT],width-307,height-70,52,32,1);
     MoveWindow(controls[CAM_SAVE],20,170,322,32,1);
     MoveWindow(controls[FLOW_NEXT],20,height-82,322,38,1);
+    MoveWindow(controls[PARTS],20,106,322,workflow==PRESS_BRAKE?height-204:132,1);
+    int tab_width=(width-397-30)/6;
+    if(tab_width>110)tab_width=110;
+    const int tabs[]={FLOW_PARTS,FLOW_NEST,FLOW_SIMULATE,FLOW_SEND,FLOW_ORDER,PRESS_BRAKE};
+    for(int k=0;k<6;k++)MoveWindow(controls[tabs[k]],377+k*(tab_width+6),15,tab_width,28,1);
     MoveWindow(controls[SAVE],width-154,height-70,134,32,1);
     int list_height=height-394;
     if(list_height<58)list_height=58;
@@ -1385,7 +1397,11 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             if(w==PARTS || w==SHEETS){((MeasureItem *)l)->height=24;return 1;}break;
         case 0x2b: /* WM_DRAWITEM */
             if(w==PARTS || w==SHEETS){draw_part_row((const DrawItem *)l);return 1;}
-            if(w>=ADD && w<=ORDER_EXPORT){draw_action((const DrawItem *)l);return 1;}break;
+            /* Use the control type so new buttons cannot fall outside an ID range. */
+            if(((const DrawItem *)l)->type==4 /* ODT_BUTTON */){
+                draw_action((const DrawItem *)l);return 1;
+            }
+            break;
         case WM_GETMINMAXINFO:{
             MinMax *m=(MinMax *)l;m->minTrack=(XY){965,733};return 0;
         }
@@ -1428,9 +1444,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             PostQuitMessage(0);return 0;
         case WM_DROPFILES:{
             if(worker || order_worker || cut_group_count){DragFinish((H)w);return 0;}
-            H drop=(H)w;UINT count=DragQueryFileW(drop,0xffffffffu,NULL,0);
-            for(UINT i=0;i<count;i++)if(DragQueryFileW(drop,i,path,PATHSIZE))add_file(path);
-            DragFinish(drop);return 0;
+            import_drop((H)w);DragFinish((H)w);return 0;
         }
         case 0x114: /* WM_HSCROLL */
             if(sim_visible && (H)l==controls[SIM_SPEED]){
@@ -1445,6 +1459,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
                 int i=(int)SendMessageW(controls[SHEETS],LB_GETCURSEL,0,0);
                 if(i>=0 && i<nest.sheets){sheet=i;show_sheet=1;SendMessageW(controls[PARTS],LB_SETCURSEL,(WP)-1,0);synchronize();update_preview();}return 0;
             }
+            if(id==PARTS && notification==2 && workflow==PRESS_BRAKE){open_brake_view();return 0;}
             if(id==PARTS && notification==1){show_sheet=0;SendMessageW(controls[SHEETS],LB_SETCURSEL,(WP)-1,0);synchronize();update_preview();return 0;}
             if(notification==0x300 && id>=WIDTH && id<=GAP){
                 if(id==MARGIN || id==GAP)order_cached=0;
@@ -1473,8 +1488,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             if(notification!=0)return 0;
             switch(id){
                 case ADD:open_file();break;
-                case PRESS_BRAKE:open_brake_view();break;
-                case IMPORT_CUTLIST:start_cutlist();break;
+                case PRESS_BRAKE:set_workflow(PRESS_BRAKE);break;
                 case APPLY:if(apply_qty())message("Quantity applied.",0);break;
                 case REMOVE_PART:remove_part();break;
                 case ROTATE:order_cached=0;dirty();break;
@@ -1512,9 +1526,7 @@ static void build_ui(void){
     control(U("COMBOBOX"),U(""),CUTLIST_GROUP,150,19,192,240,TAB|3|0x00200000u,0);
     parts_labels[0]=label(U("DXF parts"),20,75,170);
     SendMessageW(parts_labels[0],48,(WP)heading,1);
-    button(U("Add DXFs..."),ADD,217,69,125);
-    button(U("Press Brake..."),PRESS_BRAKE,20,326,322);
-    button(U("Import Cut List..."),IMPORT_CUTLIST,20,285,322);
+    button(U("Add Parts..."),ADD,217,69,125);
     control(U("LISTBOX"),U(""),PARTS,20,106,322,132,TAB|0x00200151u,0);
     parts_labels[1]=label(U("Qty"),20,250,30);edit(U(""),QTY,54,246,62);
     button(U("Apply"),APPLY,123,244,78);button(U("Remove"),REMOVE_PART,240,244,102);
@@ -1541,6 +1553,7 @@ static void build_ui(void){
     button(U("Simulate"),FLOW_SIMULATE,597,15,104);button(U("Send"),FLOW_SEND,707,15,104);
     button(U("Continue to Nest"),FLOW_NEXT,20,0,322);
     button(U("Stock Order"),FLOW_ORDER,817,15,108);
+    button(U("Press Brake"),PRESS_BRAKE,931,15,108);
     order_title=label(U("Stock Order"),20,74,300);SendMessageW(order_title,48,(WP)heading,1);
     order_note=label(U("Order the quantities shown in both columns. Router groups use 1200 x 2400 only."),24,116,820);
     control(U("LISTBOX"),U(""),ORDER_RESULTS,20,141,900,350,TAB|0x00200081u,0);
@@ -1573,7 +1586,7 @@ static void build_ui(void){
     simulation_controls();
     view=control(U("RouterNestPreview"),U(""),0,377,112,680,500,0,0);
     page_label=label(U(""),377,588,500);
-    status=label(U("Drop DXF parts here or use Add DXFs."),20,640,900);
+    status=label(U("Use Add Parts or drop DXFs, a project ZIP, an order list or a folder here."),20,640,900);
     button(U("Prev"),PREV,0,0,52);button(U("Next"),NEXT,0,0,52);
     button(U("Save NC..."),CAM_SAVE,0,0,89);
     button(U("Save sheet DXF..."),SAVE,0,0,134);

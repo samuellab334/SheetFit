@@ -1,6 +1,6 @@
 # SheetFit press brake preview
 
-Open SheetFit.exe, go to Parts and import a cut list or add a DXF. Select a part and click Press Brake. The viewer opens in your default browser from a temporary local file. Use a modern browser such as Edge or Chrome. No server is required. Close the viewer before quitting SheetFit. Edits only last in the current viewer tab.
+Open the Press Brake tab beside Stock Order. Use Add Parts to load a project or DXFs. Double-click a part or select it and click Open Bend Simulation. The viewer opens in your default browser from a temporary local file. Use a modern browser such as Edge or Chrome. No server is required. Close the viewer before quitting SheetFit. Edits only last in the current viewer tab.
 
 Use Play, Next bend and Earlier or Later. Zoom with the wheel. Move Section to inspect a different slice. The dotted line on the flat pattern shows the location. The top view uses orange for Down, blue for Up and teal for the selected line. The punch is always drawn above the sheet. The DXF directions refer to the flat pattern.
 

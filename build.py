@@ -23,7 +23,7 @@ LIBRARIES = {
     "COMCTL32.dll": "InitCommonControlsEx",
     "KERNEL32.dll": "GetTickCount GetLastError GetTempPathW GetTempFileNameW RemoveDirectoryW CreateThread WaitForSingleObject QueryPerformanceCounter QueryPerformanceFrequency GetModuleHandleW ExitProcess CreateFileW CloseHandle MoveFileExW ReplaceFileW DeleteFileW GetFileAttributesW WriteFile ReadFile PeekNamedPipe Sleep GetModuleFileNameW GetSystemDirectoryW GetCurrentProcessId CreateProcessW",
     "BCRYPT.dll": "BCryptOpenAlgorithmProvider BCryptHash BCryptCloseAlgorithmProvider",
-    "USER32.dll": """CreatePopupMenu AppendMenuW DestroyMenu TrackPopupMenu GetWindowRect DrawFocusRect DrawTextW GetFocus ScreenToClient SetCapture SetFocus ReleaseCapture SetTimer KillTimer RegisterClassExW CreateWindowExW DefWindowProcW ShowWindow
+    "USER32.dll": """GetParent GetDlgItem PostMessageW CreatePopupMenu AppendMenuW DestroyMenu TrackPopupMenu GetWindowRect DrawFocusRect DrawTextW GetFocus ScreenToClient SetCapture SetFocus ReleaseCapture SetTimer KillTimer RegisterClassExW CreateWindowExW DefWindowProcW ShowWindow
         UpdateWindow GetMessageW TranslateMessage DispatchMessageW PostQuitMessage
         LoadCursorW LoadIconW SendMessageW SetWindowTextW GetWindowTextW EnableWindow MoveWindow
         InvalidateRect GetClientRect BeginPaint EndPaint FillRect MessageBoxW""",
@@ -32,7 +32,7 @@ LIBRARIES = {
     "COMDLG32.dll": "GetOpenFileNameW GetSaveFileNameW CommDlgExtendedError",
     "SHELL32.dll": "DragAcceptFiles DragQueryFileW DragFinish ShellExecuteW",
     "WINHTTP.dll": "WinHttpOpen WinHttpConnect WinHttpOpenRequest WinHttpSetTimeouts WinHttpSendRequest WinHttpReceiveResponse WinHttpReadData WinHttpQueryHeaders WinHttpCloseHandle",
-    "msvcrt.dll": """_wfopen _wremove _snprintf malloc pow log10 floor ceil memset abs sqrt atan2 calloc cos fabs fclose ferror fread fgets
+    "msvcrt.dll": """_wfopen _wremove _snprintf malloc pow log10 floor ceil memset abs sqrt atan2 calloc cos fabs fclose ferror fread fwrite fgets
         fmod fprintf fputs free fputc ftell fseek memcpy memmove qsort realloc sin strcmp strcpy strlen strcspn strspn strstr
         strtod strtol strncmp memcmp""",
 }
