@@ -82,7 +82,7 @@ enum { ADD=100, PARTS, QTY, APPLY, REMOVE_PART, WIDTH, HEIGHT, MARGIN, GAP,
        RUN, PREV, NEXT, STOCK, SAVE, CAM_MATERIAL, CAM_STOCK, CAM_THROUGH, CAM_TOOL,
        CAM_STEP, CAM_SAVE, SIM_PLAY, SIM_RESTART, SIM_SPEED,
        SIM_VIEW, SIM_CLAMP, SIM_HEIGHT, SIM_CLEAR, SIM_SEND_OFFLINE, SIM_AMC_TEST, SIM_ROUTER,
-       FLOW_PARTS, FLOW_NEST, FLOW_SIMULATE, FLOW_SEND, FLOW_NEXT, IMPORT_CUTLIST, CUTLIST_GROUP, FLOW_ORDER, ORDER_RUN, ORDER_EXPORT, ORDER_RESULTS };
+       FLOW_PARTS, FLOW_NEST, FLOW_SIMULATE, FLOW_SEND, FLOW_NEXT, IMPORT_CUTLIST, CUTLIST_GROUP, FLOW_ORDER, ORDER_RUN, ORDER_EXPORT, PRESS_BRAKE, ORDER_RESULTS };
 enum { WM_DESTROY=2, WM_SIZE=5, WM_PAINT=15, WM_GETMINMAXINFO=36,
        WM_COMMAND=273, WM_DROPFILES=563, LB_ADDSTRING=384, LB_SETCURSEL=390,
        LB_GETCURSEL=392, LB_RESETCONTENT=388, EM_SETLIMITTEXT=197,
@@ -237,6 +237,7 @@ static void synchronize(void){
     else w[0]=0;
     SetWindowTextW(controls[QTY],w);
     EnableWindow(controls[QTY],i>=0);
+    EnableWindow(controls[PRESS_BRAKE],i>=0);
     EnableWindow(controls[APPLY],i>=0);
     EnableWindow(controls[REMOVE_PART],i>=0);
 }
@@ -290,6 +291,7 @@ static const W *basename(const W *filename){
     for(const W *p=filename;*p;p++)if(*p=='\\' || *p=='/')name=p+1;
     return name;
 }
+#include "press_brake.inc"
 static void add_file(const W *filename){
     const W *name=basename(filename);
     if(part_count+extras==MAX_PARTS){message("Limit of 100 part files per job.",1);return;}
@@ -303,6 +305,7 @@ static void add_file(const W *filename){
         int id=MAX_PARTS-1-extras++;
         parts[id]=part;copy(paths[id],name,260);stock_selected[id]=1;return;
     }
+    attach_drawing(&part,filename);
     parts[part_count]=part;
     copy(paths[part_count],name,260);
     part_count++;order_cached=0;
@@ -458,13 +461,14 @@ static void finish_cutlist(void){
                         Part part;
                         error=load_dxf(dxf,&part);fclose(dxf);
                         if(!error){
+                            attach_drawing(&part,full);
                             part.qty=(int)qty;pieces+=part.qty;
                             batch->parts[batch->count]=part;
                             copy(batch->paths[batch->count++],filename,260);
                         }
                     }
                 }
-                _wremove(full);
+                remove_drawing_copy(full);_wremove(full);
             }
             total_dxfs+=batch->count;total_pieces+=pieces;
         }
@@ -503,7 +507,7 @@ static void finish_cutlist(void){
             name[n]=0;
             W filename[90],full[380];
             ascii(filename,name,90);append(filename,U(".dxf"),90);
-            copy(full,folder,380);append(full,U("\\"),380);append(full,filename,380);_wremove(full);
+            copy(full,folder,380);append(full,U("\\"),380);append(full,filename,380);remove_drawing_copy(full);_wremove(full);
         }
     }
     if(manifest)fclose(manifest);
@@ -968,6 +972,7 @@ static void workflow_controls(void){
     int ordering=workflow==FLOW_ORDER;
     if(workflow>=FLOW_SIMULATE && workflow<=FLOW_SEND && !valid){workflow=FLOW_NEST;workflow_controls();return;}
     for(int id=ADD;id<=REMOVE_PART;id++)ShowWindow(controls[id],parts?5:0);
+    ShowWindow(controls[PRESS_BRAKE],parts?5:0);
     ShowWindow(controls[IMPORT_CUTLIST],parts?5:0);
     ShowWindow(controls[CUTLIST_GROUP],cut_group_count>1 && !ordering?5:0);
     ShowWindow(controls[ORDER_RUN],ordering?5:0);
@@ -1412,6 +1417,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             }
             return 0;
         case WM_DESTROY:
+            cleanup_brake_views();
             if(worker || order_worker){ExitProcess(0);return 0;}
             clear_cam();
             for(int i=0;i<part_count;i++)free_part(&parts[i]);
@@ -1467,6 +1473,7 @@ static LP main_proc(H hwnd,UINT msg,WP w,LP l){
             if(notification!=0)return 0;
             switch(id){
                 case ADD:open_file();break;
+                case PRESS_BRAKE:open_brake_view();break;
                 case IMPORT_CUTLIST:start_cutlist();break;
                 case APPLY:if(apply_qty())message("Quantity applied.",0);break;
                 case REMOVE_PART:remove_part();break;
@@ -1506,6 +1513,7 @@ static void build_ui(void){
     parts_labels[0]=label(U("DXF parts"),20,75,170);
     SendMessageW(parts_labels[0],48,(WP)heading,1);
     button(U("Add DXFs..."),ADD,217,69,125);
+    button(U("Press Brake..."),PRESS_BRAKE,20,326,322);
     button(U("Import Cut List..."),IMPORT_CUTLIST,20,285,322);
     control(U("LISTBOX"),U(""),PARTS,20,106,322,132,TAB|0x00200151u,0);
     parts_labels[1]=label(U("Qty"),20,250,30);edit(U(""),QTY,54,246,62);

@@ -8,6 +8,10 @@ Download `SheetFit.exe` from GitHub Releases and keep it in a folder you can wri
 
 Start with an empty Parts list and choose **Import Cut List**. Select a ZIP or extracted project folder with a supported Sheet Metal Order List PDF and matching DXFs, then choose one thickness and material group or **Import All**. With Import All, use the group selector to nest and review each group separately. SheetFit retains the nests while the window is open. SheetFit uses the Total Qty column. The importer supports the positioned-text PDF layout used by the supplied project format.
 
+## Press brake preview
+
+Select a DXF in **Parts** and choose **Press Brake** to open a local 2D viewer. It reads supported bend layers and matching PDF drawings. Check the order, rotations and example tool dimensions before interpreting the sectional clearance estimates. This preview cannot confirm a safe machine setup. See the [press brake guide](PRESS_BRAKE.md) for limits.
+
 ## Stock Order
 
 After importing a cut list, open **Stock Order** to compare sheet counts for 1200 x 2400 mm and 1500 x 3000 mm. Each row recommends quantities to buy for a single plan, allowing mixed sizes for laser groups and only 1200 x 2400 mm for router groups. SheetFit ranks the layouts it finds by their total purchased sheet area. Estimates use a zero part gap for steel and aluminium up to 6 mm and retain the configured part gap for router materials. The sheet border applies to both.

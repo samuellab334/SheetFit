@@ -1,0 +1,36 @@
+// Run with node brake_regression.cjs. No machine or network access.
+const assert=require("node:assert/strict");
+const source=require("node:fs").readFileSync(__dirname+"/brake_model.js","utf8");
+const {drawingNotes,applyNotes,flatPattern,section,checkStroke,polygonGap}=
+    Function(source+"\nreturn {drawingNotes,applyNotes,flatPattern,section,checkStroke,polygonGap}")();
+const t={thick:3,opening:24,die:85,punch:85,width:30,height:95,base:70,block:55};
+const line=(x,y,x2,y2,layer="OUTER_LOOP")=>["L",layer,x,y,x2,y2];
+const bend=(x,dir="UP",y=0,y2=100)=>line(x,y,x,y2,dir+"_CENTERLINES");
+const blank=[line(0,0,120,0),line(120,0,120,100),line(120,100,0,100),line(0,100,0,0)];
+const up={dir:"UP",angle:90,radius:3}, down={...up,dir:"DOWN"};
+assert.deepEqual(drawingNotes("[(Dow)5(n)5.4( 9)-10.1(0)-1.8(° R3)]TJ"),[down]);
+assert.deepEqual(drawingNotes("[<00380053>]TJ [<001C0013006F>]TJ [<00350016>]TJ [(BEND)]TJ [(DIRECTION)]TJ [(ANGLE)]TJ [(RADIUS)]TJ"),[up]);
+assert.equal(flatPattern(blank).bends.length,0);
+const split=flatPattern([...blank,bend(60,"UP",0,35),bend(60,"UP",65,100)]);
+applyNotes(split.bends,[up]);assert.equal(split.bends.length,1);
+assert(section(split,0,.5).error);assert(!section(split,0,.2).error);
+const hole=flatPattern([...blank,bend(60),["C","INTERIOR_LOOPS",60,50,0,0,8,0,360]]);
+assert(section(hole,0,.5).error);
+assert.deepEqual(section(hole,0,.25).ends,[-60,60]);
+const p=flatPattern([...blank,bend(50),bend(60)]);
+applyNotes(p.bends,[up,{...up,angle:60}]);
+assert.equal(p.bends[0].angle,null);
+assert(section(p,1,.5).error);
+applyNotes(p.bends,[up,up]);
+const first=checkStroke(section(p,0,.5),90,t);
+assert(first["Shoulder support"].gap>0);
+assert(!first["Flange / punch"]);
+const second=checkStroke(section(p,1,.5),90,t);
+assert(second["Shoulder support"].gap<0);
+assert(second["Flange / punch"].gap<0);
+p.bends[0].dir="DOWN";
+assert(checkStroke(section(p,1,.5),90,t)["Flange / die"].gap<0);
+const other=flatPattern([...blank,line(0,5,120,5,"UP_CENTERLINES"),bend(50)]);
+assert.equal(section(other,1,.5).omitted,1);
+assert.equal(polygonGap([-2,0],[2,0],[[-1,-1],[1,-1],[1,1],[-1,1]]),0);
+console.log("Press brake regression checks passed.");

@@ -47,7 +47,7 @@ static void bounds(Point p,double *b){
     b[0]=min(b[0],p.x); b[1]=min(b[1],p.y);
     b[2]=max(b[2],p.x); b[3]=max(b[3],p.y);
 }
-void free_part(Part *part){free(part->e);*part=(Part){0};}
+void free_part(Part *part){free(part->e);free(part->drawing);*part=(Part){0};}
 static const char *add_entity(Part *part,int *capacity,Entity e,double *b){
         if(part->count==MAX_ENTITIES)return "DXF has more than 50,000 segments.";
         if(part->count==(*capacity)){

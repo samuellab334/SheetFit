@@ -12,7 +12,7 @@ typedef struct {
     Point a,b;
     double radius,start,end;
 } Entity;
-typedef struct { Entity *e; int count,qty; Rect box; } Part;
+typedef struct { Entity *e; int count,qty; Rect box; unsigned char *drawing; size_t drawing_size; } Part;
 typedef struct { int part,sheet,turn; double x,y; double degrees,c,s,ox,oy,w,h; } Placement;
 typedef struct {
     Placement placed[MAX_ITEMS];

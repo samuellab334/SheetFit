@@ -40,7 +40,7 @@ static void *launch_powershell(const W *script,size_t length){
     if(!directory || directory>=960)return NULL;
     *append(powershell+directory,u"\\WindowsPowerShell\\v1.0\\powershell.exe")=0;
     size_t encoded=4*((2*length+2)/3);
-    if(encoded>=32000)return NULL;
+    if(encoded>=32680)return NULL;
     W *command=malloc((encoded+80)*sizeof(*command));
     if(!command)return NULL;
     W *argument=append(command,u"powershell.exe -NoProfile -NonInteractive -EncodedCommand ");

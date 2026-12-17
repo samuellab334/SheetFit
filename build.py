@@ -32,7 +32,7 @@ LIBRARIES = {
     "COMDLG32.dll": "GetOpenFileNameW GetSaveFileNameW CommDlgExtendedError",
     "SHELL32.dll": "DragAcceptFiles DragQueryFileW DragFinish ShellExecuteW",
     "WINHTTP.dll": "WinHttpOpen WinHttpConnect WinHttpOpenRequest WinHttpSetTimeouts WinHttpSendRequest WinHttpReceiveResponse WinHttpReadData WinHttpQueryHeaders WinHttpCloseHandle",
-    "msvcrt.dll": """_wfopen _wremove _snprintf malloc pow log10 floor ceil memset abs sqrt atan2 calloc cos fabs fclose ferror fgets
+    "msvcrt.dll": """_wfopen _wremove _snprintf malloc pow log10 floor ceil memset abs sqrt atan2 calloc cos fabs fclose ferror fread fgets
         fmod fprintf fputs free fputc ftell fseek memcpy memmove qsort realloc sin strcmp strcpy strlen strcspn strspn strstr
         strtod strtol strncmp memcmp""",
 }
@@ -40,8 +40,13 @@ LIBRARIES = {
 def run(*args):
     return subprocess.check_output(args, cwd=WORK, text=True)
 
+view = (ROOT / "press_brake.html").read_text(encoding="utf-8-sig")
+view = view.replace("/* BRAKE_MODEL */", (ROOT / "brake_model.js").read_text(encoding="utf-8-sig"))
+(WORK / "brake_view.inc").write_text("\n".join(json.dumps(line) for line in view.splitlines(True)))
 lines = (ROOT / "cutlist.ps1").read_text().splitlines()
 lines = [line.strip() + "\n" for line in lines if line.strip() and not line.lstrip().startswith("#")]
+if len("".join(lines)) + 2 * 260 + 32 > 12252:
+    raise ValueError("Cut-list importer exceeds the Windows command line budget")
 (WORK / "cutlist_script.inc").write_text("\n".join("u" + json.dumps(line) for line in lines) + "\n")
 # The PE contains local import thunks. Resolve function pointers directly in
 # this image rather than through an ELF global offset table.

@@ -1,0 +1,348 @@
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SheetFit | Press Brake</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf2f5;color:#183043;font:14px/1.45 "Segoe UI",sans-serif}
+header,nav,.row,footer{display:flex;align-items:center;gap:12px}header{background:#112b3c;color:white;padding:15px 3%;gap:18px;flex-wrap:wrap}
+header b{font-size:21px;letter-spacing:-.7px}header b span{color:#50dfc4}header strong{font-size:16px;border-left:1px solid #526877;padding-left:18px}
+#part{margin-left:auto;overflow-wrap:anywhere;font-family:Consolas,monospace;color:#dbe8f0}
+main{display:grid;grid-template-columns:minmax(310px,30%) 1fr;max-width:1690px;margin:auto;padding:18px 2%;gap:16px}
+article,aside{display:flex;flex-direction:column;gap:14px;min-width:0}
+section{border:1px solid #dae3e9;border-radius:12px;overflow:hidden;background:white;box-shadow:0 2px 4px #14334308}
+h2,h3,p{margin:0}h2{font-size:16px;letter-spacing:-.2px}h3,small,.hint{font-size:12px;color:#526b7d;font-weight:500}
+nav,footer,.pad{padding:13px 16px}nav{justify-content:space-between;flex-wrap:wrap}footer{flex-wrap:wrap}button,input,.button,a{font:inherit}
+button,.button,a{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;background:#f2f6f8;color:#244359;border:1px solid #d4dfe5;border-radius:7px;padding:7px 12px;font-weight:600;text-decoration:none}
+button:hover,.button:hover,a:hover{background:#e1eff0;border-color:#85c8c4}button:disabled{opacity:.42;cursor:default}
+.primary{background:#007b72;color:white;border-color:#007b72;min-width:90px}.primary:hover{background:#00645e}
+input[type=number]{border:1px solid #c8d6df;border-radius:6px;padding:7px;width:100%;color:#163448;background:#fbfcfd;font-weight:600}
+input[type=range]{accent-color:#00877c;cursor:pointer;min-width:60px;flex:1}
+#plan{width:100%;height:230px;display:block;cursor:crosshair;background:#f6f9fa}
+#scene{width:100%;height:clamp(310px,44vh,640px);display:block;background:#132e41}
+#readout{font:600 18px Consolas,monospace;color:#04786f;min-width:65px;text-align:right}
+.tag{background:#e1f4f0;color:#075f59;border-radius:6px;font-weight:600;padding:4px 9px;font-size:12px}
+#sequence{max-height:248px;overflow:auto;padding:0 10px 10px}
+.step{width:100%;display:grid;grid-template-columns:30px 1fr 1fr 1fr;justify-items:start;gap:4px;background:white;border-color:transparent;padding:9px}
+.step.active{color:#006d65;background:#e0f5f1;border-color:#95d6cc}.step span:last-child{justify-self:end}
+#inputs{display:grid;grid-template-columns:1fr 1fr;gap:10px}.tools{display:grid;grid-template-columns:repeat(5,1fr);gap:12px}
+label{display:block;color:#4e6778;font-size:12px}label input{display:block;margin-top:5px;font-size:14px}
+#check{padding:0 16px 14px;display:grid;gap:6px}.warn,.info,.issue{padding:9px 12px;border-radius:6px;font-size:13px}
+.warn{background:#fff2d6;color:#844907}.info{background:#edf4f8;color:#2e5068}.issue{background:#ffe7e3;color:#a52a23}
+#source{margin-top:10px;overflow-wrap:anywhere}.muted{color:#627889}#notes{margin-top:5px;font-size:13px}
+summary{cursor:pointer;color:#245672;font-weight:600}details{margin-top:9px}.grow{flex:1}.split{border-top:1px solid #e1e9ed}
+[hidden]{display:none!important}#prev,#next,#early,#late,#out,#in{padding:6px 10px}
+@media(max-width:980px){.tools{grid-template-columns:repeat(3,1fr)}main{grid-template-columns:295px 1fr}#scene{height:320px}}
+@media(max-width:780px){main{display:flex;flex-direction:column}#plan{height:185px}#sequence{max-height:156px}header{gap:9px}#part{margin:0}footer{gap:7px}}
+</style>
+<header><b>Sheet<span>Fit</span></b><strong>Press Brake</strong><span class="tag">2D estimate · example tooling</span><span id="part"></span></header>
+<main>
+<aside>
+<section>
+<nav><h2>Flat pattern</h2><small id="size"></small></nav>
+<canvas id="plan" aria-label="DXF with numbered bends and selected section"></canvas>
+<div class="pad"><div class="row"><small>Section</small><input id="station" aria-label="Section along bend" type="range" min="1" max="99" value="50"><b id="where">50%</b></div>
+<small>Click a bend to inspect it. The dotted line shows the slice.</small></div>
+</section>
+<section>
+<nav><h2>Bend sequence</h2><div class="row"><button id="early">↑ Earlier</button><button id="late">↓ Later</button></div></nav>
+<div id="sequence"></div>
+<div class="pad split"><div id="inputs">
+<label>Rotation from flat (°)<input id="rotation" type="number" min="0.1" max="179.9" step="any" placeholder="Check PDF"></label>
+<label>Sheet thickness (mm)<input id="thick" type="number" min="0.01" step="any" placeholder="Enter mm"></label>
+</div><p class="hint" id="bendNote" style="margin-top:9px"></p></div>
+</section>
+<section class="pad">
+<div class="row"><h2 class="grow">Drawing</h2><a id="pdf" target="_blank" rel="noopener" hidden>View PDF</a><label class="button">Load PDF<input id="load" hidden type="file" accept=".pdf"></label></div>
+<p id="source"></p><details id="details"><summary>Drawing notes</summary><div id="notes"></div></details>
+</section>
+</aside>
+<article>
+<section>
+<nav><div><h2 id="title">Section view</h2><small id="direction"></small></div><div class="row"><button id="out" aria-label="Zoom out">−</button><button id="fit">Fit</button><button id="in" aria-label="Zoom in">+</button></div></nav>
+<canvas id="scene" aria-label="Animated front section of punch, sheet and die"></canvas>
+<footer><button class="primary" id="play">▶ Play</button><input type="range" id="stroke" aria-label="Bend progress" min="0" max="1000" value="0"><b id="readout"></b><button id="prev">Back</button><button id="next">Next bend</button></footer>
+</section>
+<section>
+<nav><h2>Clearance at this section</h2><span class="tag" id="coverage">Sampled through stroke</span></nav>
+<div id="check" aria-live="polite"></div>
+<div class="split pad hint">Planning estimate only. The model uses sharp folds and a straight punch. It excludes bend allowance, springback, other sections, non-parallel folds, holders, backgauge and machine frame. It cannot confirm a safe setup.</div>
+</section>
+<section class="pad">
+<div class="row" style="justify-content:space-between;margin-bottom:12px"><h2>Tool dimensions</h2><small>Example values · mm and degrees</small></div>
+<div class="tools" id="tools"></div>
+</section>
+</article>
+</main>
+<script>
+/* BRAKE_MODEL */
+const $=id=>document.getElementById(id);
+const pattern=flatPattern(job.entities), bends=pattern.bends;
+const fields=[
+    ["opening","V opening",24],["die","Die angle (°)",85],["base","Die width",70],["block","Die height",55],
+    ["gap","Warn below",2],["width","Punch width",30],["punch","Punch angle (°)",85],["height","Punch height",95]
+];
+let index=0, sec, tool, zoom=1, startTime=0, frame=0, planHits=[], viewScale=1, objectURL, revision=0;
+const current=()=>bends[index];
+$("part").textContent=job.name;
+$("thick").value=job.thickness||"";
+for (const [id,label,value] of fields) {
+    const container=document.createElement("label"), input=document.createElement("input");
+    container.textContent=label;input.type="number";input.step="any";input.min=0;input.id=id;input.value=value;
+    container.append(input);$("tools").append(container);
+    input.oninput=refresh;
+}
+function canvas(id) {
+    const el=$(id),w=el.clientWidth,h=el.clientHeight,ratio=window.devicePixelRatio||1;
+    if (el.width!==Math.round(w*ratio) || el.height!==Math.round(h*ratio)) {
+        el.width=Math.round(w*ratio);el.height=Math.round(h*ratio);
+    }
+    const ctx=el.getContext("2d");
+    ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,w,h);
+    ctx.lineJoin=ctx.lineCap="round";
+    return {ctx,w,h};
+}
+function path(ctx,points,stroke,width,fill) {
+    ctx.beginPath();for (const p of points)ctx.lineTo(...p);
+    if(fill){ctx.closePath();ctx.fillStyle=fill;ctx.fill();}
+    ctx.strokeStyle=stroke;ctx.lineWidth=width;ctx.stroke();
+}
+function plan() {
+    const {ctx,w,h}=canvas("plan");
+    planHits=[];
+    let l=Infinity,r=-Infinity,b=Infinity,t=-Infinity;
+    for (const edge of pattern.edges) for(const [x,y] of edge) {
+        l=Math.min(l,x);r=Math.max(r,x);b=Math.min(b,y);t=Math.max(t,y);
+    }
+    if (!Number.isFinite(l))return;
+    $("size").textContent=(r-l).toFixed(1)+" × "+(t-b).toFixed(1)+" mm";
+    const scale=Math.min((w-60)/Math.max(r-l,1),(h-46)/Math.max(t-b,1));
+    const map=([x,y])=>[w/2+scale*(x-(l+r)/2),h/2-scale*(y-(t+b)/2)];
+    ctx.beginPath();
+    for (const [a,z] of pattern.edges) {ctx.moveTo(...map(a));ctx.lineTo(...map(z));}
+    ctx.strokeStyle="#465d70";ctx.lineWidth=1.45;ctx.stroke();
+    if(sec && !sec.error) {
+        ctx.setLineDash([3,4]);
+        path(ctx,sec.ends.map(d=>map(along(sec.p,sec.v,d))),"#102c44",1.4);
+        ctx.setLineDash([]);
+    }
+    const labels=[];
+    for (const [i,f] of bends.entries()) {
+        const active=i===index, color=active?"#00877b":f.dir==="UP"?"#4677cc":"#b86930";
+        for(const line of f.segments||[[f.a,f.b]]) {
+            const [a,z]=line.map(map);
+            planHits.push({i,a,z});path(ctx,[a,z],color,active?3.8:1.8);
+        }
+        let [x,y]=map(along(f.a,f.u,f.length*.5));
+        x=clamp(x,16,w-16);y=clamp(y,14,h-14);
+        const mid=[x,y];
+        for(let n=1;n<24 && labels.some(p=>Math.hypot(x-p[0],y-p[1])<27);n++){
+            const offset=Math.ceil(n/2)*(n%2?28:-28);
+            x=clamp(mid[0]+offset*f.u[0],14,w-14);y=clamp(mid[1]-offset*f.u[1],14,h-14);
+        }
+        if(Math.hypot(x-mid[0],y-mid[1])>scale*f.length*.5)
+            path(ctx,[mid,[x,y]],color,1);
+        labels.push([x,y]);
+        ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,12,0,Math.PI*2);ctx.fill();
+        ctx.font="bold 11px Segoe UI";ctx.fillStyle="white";ctx.textAlign="center";ctx.fillText("B"+f.id,x,y+4);
+        planHits.push({i,a:[x,y],z:[x,y]});
+    }
+}
+$("plan").onclick=e=>{
+    let best=14,id=-1;
+    for(const hit of planHits) {
+        const d=pointGap([e.offsetX,e.offsetY],hit.a,hit.z);
+        if(d<best){best=d;id=hit.i;}
+    }
+    if(id>=0)select(id);
+};
+function scene() {
+    const {ctx,w,h}=canvas("scene");
+    ctx.font="13px Segoe UI";ctx.textAlign="center";
+    if (!sec || sec.error) {
+        ctx.fillStyle="#c5d7e4";ctx.fillText("See the section notes below",w/2,h/2);$("readout").textContent="—";return;
+    }
+    const angle=current().angle*(+$("stroke").value/1000), state=pose(sec,angle,tool);
+    $("readout").textContent=angle.toFixed(1)+"°";
+    const scale=viewScale*zoom, origin=[w/2,h*.57];
+    const grid=10**Math.ceil(Math.log10(22/scale))*scale;
+    if(!(grid>0 && isFinite(grid)))return;
+    ctx.beginPath();
+    for(let x=origin[0]%grid;x<w;x+=grid){ctx.moveTo(x,0);ctx.lineTo(x,h);}
+    for(let y=origin[1]%grid;y<h;y+=grid){ctx.moveTo(0,y);ctx.lineTo(w,y);}
+    ctx.strokeStyle="#1d3b4d";ctx.lineWidth=1;ctx.stroke();
+    ctx.setLineDash([5,5]);path(ctx,[[w/2,0],[w/2,h]],"#527186",1);ctx.setLineDash([]);
+    function render(origin,scale) {
+        const map=([x,y])=>along(origin,[x,-y],scale);
+        function metal(poly) {
+            const pts=poly.map(map),gradient=ctx.createLinearGradient(pts[0][0]-45,0,pts[0][0]+65,0);
+            gradient.addColorStop(0,"#65849a");gradient.addColorStop(.45,"#a0bac9");gradient.addColorStop(1,"#5d7b92");
+            path(ctx,pts,"#c3d7e3",1,gradient);
+        }
+        metal(state.die);metal(state.punch);
+        const sheet=state.sheet.map(map);
+        path(ctx,sheet,"#083c40",Math.max(5,tool.thick*scale+2));
+        path(ctx,sheet,"#54e1c6",Math.max(3,tool.thick*scale));
+        for(let i=1;i<sheet.length-1;i++) {
+            ctx.fillStyle=i===state.center?"#ffbd65":"#e5fffb";
+            ctx.beginPath();ctx.arc(...sheet[i],4,0,Math.PI*2);ctx.fill();
+        }
+    }
+    render(origin,scale);
+    // Keep the local contact visible when a long flange shrinks the full view.
+    if (scale*tool.opening<39 && w>500) {
+        const size=Math.min(188,Math.floor(w*.25),Math.floor(h*.46));
+        const left=w-size-16,top=40;
+        ctx.save();
+        ctx.beginPath();ctx.rect(left,top,size,size);ctx.clip();
+        ctx.fillStyle="#0e2434";ctx.fillRect(left,top,size,size);
+        render([left+size/2,top+size*.5],size/(tool.opening*3.6));
+        ctx.restore();
+        ctx.strokeStyle="#577789";ctx.lineWidth=1;ctx.strokeRect(left,top,size,size);
+        ctx.fillStyle="#c6dce7";ctx.fillText("Tool detail",left+size/2,top+size+17);
+    }
+    ctx.font="600 12px Segoe UI";ctx.fillStyle="#c6dce7";ctx.textAlign="left";
+    ctx.fillText("SECTION   /   "+$("station").value+"%",16,24);
+    ctx.fillText("V "+tool.opening+" mm",16,h-16);
+    ctx.textAlign="right";ctx.fillText("B"+current().id+"   ·   "+current().dir,w-16,24);
+}
+function resize() {
+    if(sec && !sec.error) {
+        const w=$("scene").clientWidth,h=$("scene").clientHeight;
+        let span=tool.base/2,top=tool.height+tool.thick,low=tool.block;
+        for(let i=0;i<=16;i++) {
+            for(const [x,y] of pose(sec,current().angle*i/16,tool).sheet){
+                span=Math.max(span,Math.abs(x));top=Math.max(top,y);low=Math.max(low,-y);
+            }
+        }
+        viewScale=Math.min((w-60)/(2*span),(h*.57-25)/top,(h*.43-25)/low);
+    }
+    plan();scene();
+}
+function stop() {
+    cancelAnimationFrame(frame);frame=0;$("play").textContent="▶ Play";
+}
+function tick(time) {
+    $("stroke").value=clamp((time-startTime)/3,0,1000);
+    scene();if(+$("stroke").value>=1000)stop();else frame=requestAnimationFrame(tick);
+}
+$("play").onclick=()=>{
+    if(frame)return stop();
+    if(+$("stroke").value===1000)$("stroke").value=0;
+    startTime=performance.now()-3*+$("stroke").value;
+    $("play").textContent="Pause";frame=requestAnimationFrame(tick);
+};
+$("stroke").oninput=()=>{stop();scene();};
+$("fit").onclick=()=>{zoom=1;scene();};
+$("out").onclick=()=>{zoom=Math.max(.4,zoom/1.4);scene();};
+$("in").onclick=()=>{zoom=Math.min(60,zoom*1.4);scene();};
+$("scene").onwheel=e=>{e.preventDefault();$(e.deltaY>0?"out":"in").click();};
+function status(text,kind="info") {
+    const line=document.createElement("div");line.className=kind;line.textContent=text;$("check").append(line);
+}
+function refresh() {
+    stop();$("check").replaceChildren();
+    tool={thick:+$("thick").value};for(const [id] of fields)tool[id]=+$(id).value;
+    const b=current(), t=tool;
+    $("where").textContent=$("station").value+"%";
+    $("play").disabled=$("stroke").disabled=true;
+    $("coverage").textContent="Review needed";
+    function block(message) {sec={error:message};status(message,"warn");resize();}
+    if(!b)return block("No supported bend lines. This preview reads UP_CENTERLINES and DOWN_CENTERLINES in the DXF.");
+    if(!pattern.edges.length)return block("No supported outline found.");
+    if(bends.length>128)return block("Too many bends for this preview.");
+    if(!(b.angle>0 && b.angle<180))return block("Check the drawing and enter the selected bend’s rotation from flat (between 0° and 180°).");
+    if(!(t.thick>0))return block("Enter the sheet thickness in millimetres.");
+    if(Object.entries(t).some(([key,v])=>!Number.isFinite(v)||v>10000||(key==="gap"?($(key).value===""||v<0):v<=0)) ||
+        t.die>=180 || t.punch>=180 || t.base<=t.opening || t.opening<=t.thick ||
+        t.block<=t.opening/2/Math.tan(t.die*rad/2) || t.height<=t.width/2/Math.tan(t.punch*rad/2))
+        return block("Check the tool dimensions. The die must contain its V and the punch must fit its taper.");
+    sec=section(pattern,index,+$("station").value/100);
+    if(sec.error)return block(sec.error);
+    $("play").disabled=$("stroke").disabled=false;
+    $("coverage").textContent="0–"+b.angle+"° · 2° max interval";
+    if(sec.omitted)status(sec.omitted+" earlier bend(s) outside this section or on a different axis are omitted.","warn");
+    if(sec.interrupted)status("Slots or gaps cross this slice. Only the connected strip at the bend is shown.","warn");
+    if(pattern.unknown)status("Some DXF layers are outside this model.","warn");
+    if(bends.some(f=>f.angle==null))status("Unresolved angles in this part. Review the drawing before relying on the sequence.","warn");
+    if(180-b.angle<Math.max(t.punch,t.die))status("Target inside angle is tighter than the modelled tooling.","issue");
+    const results=checkStroke(sec,b.angle,t);
+    for(const [key,{gap,at}] of Object.entries(results)) {
+        const value=gap<=0?(key==="Shoulder support"?"insufficient reach":"possible overlap"):gap.toFixed(2)+" mm";
+        status(key+"  ·  "+value+" at "+at.toFixed(1)+"°"+(gap>0&&gap<t.gap?" · below warning distance":""),
+            gap<=0?"issue":gap<t.gap?"warn":"info");
+    }
+    if(!results["Flange / punch"])status("No earlier flange in this slice to check against the tools. Intended tip and shoulder contacts are excluded.");
+    resize();
+}
+function sequence() {
+    const list=$("sequence");list.replaceChildren();
+    for(const [i,b] of bends.entries()) {
+        const btn=document.createElement("button");btn.className="step"+(index===i?" active":"");
+        for(const value of [i+1,"B"+b.id,b.dir==="UP"?"↑ Up":"↓ Down",b.angle?b.angle+"°":"Review"]) {
+            const tag=document.createElement("span");tag.textContent=value;btn.append(tag);
+        }
+        btn.onclick=()=>select(i);list.append(btn);
+    }
+}
+function select(i) {
+    index=i;const b=current();zoom=1;$("stroke").value=0;
+    $("early").disabled=$("prev").disabled=!i;
+    $("late").disabled=$("next").disabled=i>=bends.length-1;
+    $("rotation").disabled=$("station").disabled=!b;
+    $("rotation").value=b?.angle??"";
+    $("title").textContent=b?"Step "+(i+1)+" of "+bends.length+"   /   Bend B"+b.id:"Section unavailable";
+    $("direction").textContent=b?b.dir+" on flat pattern · "+b.length.toFixed(1)+" mm span · punch shown above":"";
+    $("bendNote").textContent="B numbers and order come from the DXF. Check the sequence and confirm that PDF angles mean rotation from flat."+
+        (b?.radius!=null?" Drawing R"+b.radius+" mm is reference only.":"");
+    sequence();
+    const row=$("sequence").children[i];
+    if(row)$("sequence").scrollTop=row.offsetTop-$("sequence").children[0].offsetTop-60;
+    $("station").value=50;
+    if(b && bends.length<=128)for(const pos of [50,35,65,20,80,10,90,5,95]){
+        if(!section(pattern,i,pos/100).error){$("station").value=pos;break;}
+    }
+    refresh();
+}
+function move(delta) {
+    const end=index+delta;
+    bends.splice(end,0,bends.splice(index,1)[0]);select(end);
+}
+$("early").onclick=()=>move(-1);$("late").onclick=()=>move(1);
+$("prev").onclick=()=>select(index-1);$("next").onclick=()=>select(index+1);
+$("station").oninput=$("thick").oninput=refresh;
+$("rotation").oninput=()=>{current().angle=+$("rotation").value||null;sequence();refresh();};
+async function drawing(data) {
+    const id=++revision;
+    if(objectURL)URL.revokeObjectURL(objectURL);
+    $("pdf").hidden=true;$("details").hidden=true;
+    if(data) {
+        objectURL=URL.createObjectURL(new Blob([data],{type:"application/pdf"}));
+        $("pdf").href=objectURL;$("pdf").hidden=false;
+    }
+    $("source").textContent="Reading drawing…";
+    let notes=[];
+    try {if(data)notes=await readDrawing(data);}catch{}
+    if(id!==revision)return;
+    pattern.bends.splice(0,bends.length,...flatPattern(job.entities).bends);
+    applyNotes(bends,notes);
+    const assigned=bends.filter(b=>b.angle).length;
+    $("source").textContent=(!data?"No matching drawing loaded.":!notes.length?"No supported bend notes found.":
+        notes.length+" notes found. "+assigned+" of "+bends.length+" bends matched by direction and count.")+
+        (assigned<bends.length?" Check unmatched rotations manually.":"")+
+        (bends.some(b=>b.segments?.length>1)?" Collinear segments grouped.":"");
+    $("details").hidden=!notes.length;
+    $("notes").textContent=notes.map(n=>n.dir+" "+n.angle+"° R"+n.radius).join("  ·  ");
+    $("details").open=assigned<bends.length;
+    select(0);
+}
+$("load").onchange=async e=>{
+    const f=e.target.files[0];if(!f)return;
+    if(f.size>4000000 || f.name.toLowerCase()!==job.name.replace(/\.dxf$/i,".pdf").toLowerCase()) {
+        alert("Choose a PDF up to 4 MB with the same part name as the DXF.");return;
+    }
+    await drawing(new Uint8Array(await f.arrayBuffer()));
+};
+window.addEventListener("resize",resize);
+const bytes=new Uint8Array(job.pdf.length/2);
+for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(job.pdf.slice(2*i,2*i+2),16);
+drawing(bytes.length?bytes:null);
+</script>
+</html>
